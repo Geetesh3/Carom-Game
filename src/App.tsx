@@ -32,6 +32,7 @@ import {
   fetchMyFriends,
   fetchMyRecentMatches,
   fetchOpenWaitingRooms,
+  forfeitRoomMatch,
   joinRoom,
   recordCompletedMatch,
   recordMyFinishedRoomStats,
@@ -40,6 +41,7 @@ import {
   syncUserProfile,
   toggleRoomVoice,
   updatePlayerDisplayName,
+  updatePlayerPhoto,
   updateRoomSetup,
   voteOrResetRematch,
 } from './services/roomService';
@@ -306,6 +308,7 @@ function BoardRoomApp() {
     try {
       const created = await createRoom({
         user,
+        photoURL: myStats?.photoURL || user.photoURL || undefined,
         mode: overrideMode ?? selectedMode,
         opponentType,
         boardStyle: 'classic',
@@ -343,7 +346,11 @@ function BoardRoomApp() {
     if (!user) return;
     setActionError('');
     try {
-      const joined = await joinRoom({ roomCode, user });
+      const joined = await joinRoom({
+        roomCode,
+        user,
+        photoURL: myStats?.photoURL || user.photoURL || undefined,
+      });
       setHistoryPreviewRoom(null);
       setSubScreen('none');
       setActiveRoom(joined);
@@ -364,6 +371,20 @@ function BoardRoomApp() {
       await loadLobbyData(user.uid);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not update display name.');
+    }
+  };
+
+  const handleUpdateProfilePhoto = async (croppedDataUrl: string) => {
+    if (!user) return;
+    setActionError('');
+    try {
+      const updatedPhoto = await updatePlayerPhoto(user, croppedDataUrl);
+      setMyStats((prev) => (prev ? { ...prev, photoURL: updatedPhoto } : prev));
+      await loadLobbyData(user.uid);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not update profile photo.';
+      setActionError(msg);
+      throw err instanceof Error ? err : new Error(msg);
     }
   };
 
@@ -473,6 +494,29 @@ function BoardRoomApp() {
     }
   };
 
+  const handleForfeitMatch = async () => {
+    if (!activeRoom || !user) {
+      handleBackToLobby();
+      return;
+    }
+    const myRole: PlayerRole = activeRoom.hostUid === user.uid ? 'host' : 'guest';
+    const nextTurnCount = Math.min(500, activeRoom.turnCount + 1);
+    recordedMatchKeyRef.current = `${activeRoom.roomCode}_${nextTurnCount}`;
+    try {
+      await forfeitRoomMatch({
+        room: activeRoom,
+        myRole,
+        myUid: user.uid,
+      });
+      const refreshedStats = await syncUserProfile(user);
+      setMyStats(refreshedStats);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not exit match cleanly.');
+    } finally {
+      handleBackToLobby();
+    }
+  };
+
   const handleInspectMatchVictory = (m: MatchRecord) => {
     const preview: RoomDocument = {
       roomCode: m.roomCode,
@@ -516,7 +560,7 @@ function BoardRoomApp() {
     return (
       <div className="min-h-screen bg-light-surface dark:bg-dark-surface flex items-center justify-center">
         <p className="font-display text-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-          Loading BoardRoom...
+          Loading Carrom Strike...
         </p>
       </div>
     );
@@ -571,7 +615,7 @@ function BoardRoomApp() {
           onToggleVoice={handleToggleVoice}
           onSendCheer={handleSendCheer}
           onOpenRules={() => setRulesOpen(true)}
-          onLeaveRoom={handleBackToLobby}
+          onForfeitMatch={handleForfeitMatch}
         />
       );
     } else {
@@ -607,6 +651,7 @@ function BoardRoomApp() {
         onChangePrefs={setAudioPrefs}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
         onUpdateDisplayName={handleUpdateDisplayName}
+        onUpdateProfilePhoto={handleUpdateProfilePhoto}
         onSignOut={handleSignOut}
         onBack={() => setSubScreen('none')}
       />

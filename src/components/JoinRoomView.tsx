@@ -122,7 +122,7 @@ export function JoinRoomView({
                 Enter 6-Character Room Code
               </label>
               <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Ask your friend for their private BoardRoom invite code.
+                Ask your friend for their private Carrom Strike invite code.
               </p>
             </div>
 

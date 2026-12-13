@@ -46,7 +46,7 @@ interface CarromBoardCanvasProps {
   onToggleVoice: () => Promise<void>;
   onSendCheer: (cheerType: CheerType, message: string) => Promise<void>;
   onOpenRules: () => void;
-  onLeaveRoom: () => void;
+  onForfeitMatch: () => Promise<void>;
 }
 
 const BOARD_THEMES: Record<
@@ -98,7 +98,7 @@ export function CarromBoardCanvas({
   onToggleVoice,
   onSendCheer,
   onOpenRules,
-  onLeaveRoom,
+  onForfeitMatch,
 }: CarromBoardCanvasProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const simBodiesRef = useRef<SimBody[] | null>(null);
@@ -124,6 +124,8 @@ export function CarromBoardCanvas({
   });
   const [isAnimating, setIsAnimating] = useState(false);
   const [shotSeconds, setShotSeconds] = useState(15);
+  const [showExitConfirm, setShowExitConfirm] = useState(false);
+  const [forfeiting, setForfeiting] = useState(false);
   const [reactionToast, setReactionToast] = useState<{
     emoji: string;
     text: string;
@@ -489,8 +491,8 @@ export function CarromBoardCanvas({
         <div className="flex items-center justify-between px-0.5 gap-gutter-xs">
           <button
             type="button"
-            onClick={onLeaveRoom}
-            aria-label="Leave match"
+            onClick={() => setShowExitConfirm(true)}
+            aria-label="Exit match"
             className="inline-flex items-center justify-center w-[clamp(1.85rem,1.65rem+0.6vw,2.35rem)] h-[clamp(1.85rem,1.65rem+0.6vw,2.35rem)] rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high shrink-0"
           >
             <span className="material-symbols-outlined text-[clamp(0.95rem,0.85rem+0.35vw,1.15rem)]" aria-hidden="true">
@@ -1115,6 +1117,62 @@ export function CarromBoardCanvas({
           </button>
         </div>
       </footer>
+
+      {showExitConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quit-match-title"
+        >
+          <div className="w-full max-w-[clamp(18.5rem,90vw,23.5rem)] rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface shadow-lg border border-light-outline-variant/40 dark:border-dark-outline-variant/40 p-gutter-lg flex flex-col gap-gutter-md">
+            <div className="flex items-start gap-gutter-sm">
+              <div className="w-10 h-10 rounded-full bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  flag
+                </span>
+              </div>
+              <div className="flex flex-col gap-1 min-w-0">
+                <h2 id="quit-match-title" className="font-headline text-title-md">
+                  Quit Match?
+                </h2>
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed">
+                  If you exit now, <strong>{oppName}</strong> will win this match by default and it
+                  will be recorded in match history.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-gutter-sm pt-1">
+              <button
+                type="button"
+                disabled={forfeiting}
+                onClick={() => setShowExitConfirm(false)}
+                className="px-4 py-2.5 rounded-md bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-variant dark:hover:bg-dark-surface-variant disabled:opacity-50"
+              >
+                Keep Playing
+              </button>
+              <button
+                type="button"
+                disabled={forfeiting}
+                onClick={async () => {
+                  if (forfeiting) return;
+                  setForfeiting(true);
+                  try {
+                    await onForfeitMatch();
+                  } finally {
+                    setForfeiting(false);
+                    setShowExitConfirm(false);
+                  }
+                }}
+                className="px-4 py-2.5 rounded-md bg-light-error dark:bg-dark-error text-white font-label text-label-md hover:opacity-90 disabled:opacity-60"
+              >
+                {forfeiting ? 'Exiting...' : 'Quit & Forfeit'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

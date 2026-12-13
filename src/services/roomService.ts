@@ -37,7 +37,7 @@ function sanitizeName(name: string | null | undefined, fallback = 'Player'): str
 }
 
 function sanitizePhoto(url: string | null | undefined): string {
-  return (url || '').trim().slice(0, 512);
+  return (url || '').trim().slice(0, 32768);
 }
 
 export function generateFriendCode(uid: string): string {
@@ -98,29 +98,88 @@ export async function updatePlayerDisplayName(
   return displayName;
 }
 
+export async function updatePlayerPhoto(
+  user: User,
+  photoDataUrl: string
+): Promise<string> {
+  const photoURL = sanitizePhoto(photoDataUrl);
+  if (!photoURL) {
+    throw new Error('Please choose a valid image to save.');
+  }
+
+  const uid = user.uid;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      photoURL,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+
+  try {
+    await updateDoc(doc(db, 'players', uid), {
+      photoURL,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `players/${uid}`);
+  }
+
+  return photoURL;
+}
+
 export async function syncUserProfile(user: User): Promise<PlayerPublicStats> {
   const uid = user.uid;
   const displayName = sanitizeName(user.displayName, 'Carrom Player');
-  const photoURL = sanitizePhoto(user.photoURL);
-  const email = (user.email || `${uid}@users.boardroom.local`).slice(0, 254);
+  const authPhotoURL = sanitizePhoto(user.photoURL);
+  const email = (user.email || `${uid}@users.carromstrike.local`).slice(0, 254);
   const defaultFriendCode = generateFriendCode(uid);
 
   const userRef = doc(db, 'users', uid);
+  const playerRef = doc(db, 'players', uid);
+
+  let existingUserSnap;
+  let existingPlayerSnap;
   try {
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) {
+    existingUserSnap = await getDoc(userRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+  }
+  try {
+    existingPlayerSnap = await getDoc(playerRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `players/${uid}`);
+  }
+
+  const existingUserPhoto = existingUserSnap.exists()
+    ? (existingUserSnap.data().photoURL as string | undefined)
+    : undefined;
+  const existingPlayerData = existingPlayerSnap.exists()
+    ? (existingPlayerSnap.data() as Partial<PlayerPublicStats>)
+    : undefined;
+
+  const customUploadedPhoto = [existingPlayerData?.photoURL, existingUserPhoto].find(
+    (p) => typeof p === 'string' && p.startsWith('data:image/')
+  );
+  const resolvedPhotoURL = customUploadedPhoto
+    ? sanitizePhoto(customUploadedPhoto)
+    : authPhotoURL;
+
+  try {
+    if (!existingUserSnap.exists()) {
       await setDoc(userRef, {
         uid,
         email,
         displayName,
-        photoURL,
+        photoURL: resolvedPhotoURL,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(userRef, {
         displayName,
-        photoURL,
+        photoURL: resolvedPhotoURL,
         updatedAt: serverTimestamp(),
       });
     }
@@ -128,14 +187,12 @@ export async function syncUserProfile(user: User): Promise<PlayerPublicStats> {
     handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
   }
 
-  const playerRef = doc(db, 'players', uid);
   try {
-    const pSnap = await getDoc(playerRef);
-    if (!pSnap.exists()) {
+    if (!existingPlayerSnap.exists()) {
       const initialStats: PlayerPublicStats = {
         uid,
         displayName,
-        photoURL,
+        photoURL: resolvedPhotoURL,
         friendCode: defaultFriendCode,
         wins: 0,
         matchesPlayed: 0,
@@ -148,23 +205,22 @@ export async function syncUserProfile(user: User): Promise<PlayerPublicStats> {
       });
       return initialStats;
     } else {
-      const existing = pSnap.data() as Partial<PlayerPublicStats>;
-      const friendCode = existing.friendCode || defaultFriendCode;
+      const friendCode = existingPlayerData?.friendCode || defaultFriendCode;
       await updateDoc(playerRef, {
         displayName,
-        photoURL,
+        photoURL: resolvedPhotoURL,
         friendCode,
         updatedAt: serverTimestamp(),
       });
       return {
         uid,
         displayName,
-        photoURL,
+        photoURL: resolvedPhotoURL,
         friendCode,
-        wins: existing.wins ?? 0,
-        matchesPlayed: existing.matchesPlayed ?? 0,
-        queensCovered: existing.queensCovered ?? 0,
-        totalPoints: existing.totalPoints ?? 0,
+        wins: existingPlayerData?.wins ?? 0,
+        matchesPlayed: existingPlayerData?.matchesPlayed ?? 0,
+        queensCovered: existingPlayerData?.queensCovered ?? 0,
+        totalPoints: existingPlayerData?.totalPoints ?? 0,
       };
     }
   } catch (error) {
@@ -174,6 +230,7 @@ export async function syncUserProfile(user: User): Promise<PlayerPublicStats> {
 
 export async function createRoom(params: {
   user: User;
+  photoURL?: string;
   mode: GameMode;
   boardStyle?: BoardStyle;
   discStyle?: DiscStyle;
@@ -184,6 +241,7 @@ export async function createRoom(params: {
 }): Promise<RoomDocument> {
   const {
     user,
+    photoURL,
     mode,
     boardStyle = 'classic',
     discStyle = 'wood',
@@ -215,7 +273,7 @@ export async function createRoom(params: {
   }
 
   const hostName = sanitizeName(user.displayName, 'Vikram');
-  const hostPhoto = sanitizePhoto(user.photoURL);
+  const hostPhoto = sanitizePhoto(photoURL || user.photoURL);
   const initialBoard = createInitialBoard(mode);
   const status =
     opponentType === 'bot' && startImmediately
@@ -338,6 +396,7 @@ export async function findRoomPreview(roomCode: string): Promise<RoomDocument | 
 export async function joinRoom(params: {
   roomCode: string;
   user: User;
+  photoURL?: string;
 }): Promise<RoomDocument> {
   const code = normalizeRoomCode(params.roomCode);
   if (!/^[A-Z0-9-]{4,16}$/.test(code)) {
@@ -370,7 +429,7 @@ export async function joinRoom(params: {
   }
 
   const guestName = sanitizeName(params.user.displayName, 'Tara');
-  const guestPhoto = sanitizePhoto(params.user.photoURL);
+  const guestPhoto = sanitizePhoto(params.photoURL || params.user.photoURL);
 
   try {
     await updateDoc(ref, {
@@ -418,6 +477,61 @@ export async function submitShotResult(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomCode}`);
   }
+}
+
+export async function forfeitRoomMatch(params: {
+  room: RoomDocument;
+  myRole: PlayerRole;
+  myUid: string;
+}) {
+  const { room, myRole, myUid } = params;
+  const oppRole: PlayerRole = myRole === 'host' ? 'guest' : 'host';
+  const myName = sanitizeName(
+    myRole === 'host' ? room.hostName : room.guestName,
+    'Player'
+  );
+  const oppName = sanitizeName(
+    oppRole === 'host' ? room.hostName : room.guestName,
+    'Opponent'
+  );
+  const winReason = `${myName} exited the match — ${oppName} wins by default.`.slice(0, 140);
+  const lastShotSummary = `${myName} quit — ${oppName} wins by default`.slice(0, 140);
+  const nextTurnCount = Math.min(500, room.turnCount + 1);
+
+  try {
+    await updateDoc(doc(db, 'rooms', room.roomCode), {
+      status: 'finished',
+      winnerRole: oppRole,
+      winReason,
+      lastShotSummary,
+      turnCount: nextTurnCount,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomCode}`);
+  }
+
+  const resolution: TurnResolution = {
+    nextBoard: room.boardState,
+    nextTurn: oppRole,
+    nextQueenStatus: room.queenStatus,
+    hostScore: room.hostScore,
+    guestScore: room.guestScore,
+    hostPocketed: room.hostPocketed,
+    guestPocketed: room.guestPocketed,
+    status: 'finished',
+    winnerRole: oppRole,
+    winReason,
+    summary: lastShotSummary,
+    foul: false,
+    queenEvent: 'none',
+  };
+
+  await recordCompletedMatch({
+    room,
+    resolution,
+    myUid,
+  });
 }
 
 export async function toggleRoomVoice(roomCode: string, voiceLive: boolean) {
@@ -677,7 +791,7 @@ export async function addFriendByCode(
     );
     const snap = await getDocs(q);
     if (snap.empty) {
-      throw new Error(`No BoardRoom player found with UID ${code}.`);
+      throw new Error(`No Carrom Strike player found with UID ${code}.`);
     }
     const target = snap.docs[0].data() as PlayerPublicStats;
     if (target.uid === myUid) {
@@ -701,7 +815,7 @@ export async function addFriendByCode(
     if (
       error instanceof Error &&
       (error.message.includes('Enter a valid UID') ||
-        error.message.includes('No BoardRoom player') ||
+        error.message.includes('No Carrom Strike player') ||
         error.message.includes('your own Unique UID'))
     ) {
       throw error;

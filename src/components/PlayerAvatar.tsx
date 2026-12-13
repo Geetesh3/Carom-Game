@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { STITCH_AVATAR_URL } from '../types/carrom';
 
 interface PlayerAvatarProps {
@@ -17,6 +17,11 @@ export function PlayerAvatar({
   fallbackToStitch = false,
 }: PlayerAvatarProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
   const resolvedSrc = src && src.trim().length > 0 ? src : fallbackToStitch ? STITCH_AVATAR_URL : '';
 
   const initials = name
@@ -24,7 +29,7 @@ export function PlayerAvatar({
     .filter(Boolean)
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() || '')
-    .join('') || 'BR';
+    .join('') || 'CS';
 
   if (!resolvedSrc || failed) {
     return (

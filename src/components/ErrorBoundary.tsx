@@ -27,7 +27,7 @@ export class ErrorBoundary extends React.Component<
         <div className="min-h-screen bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface flex items-center justify-center p-6">
           <div className="max-w-md w-full rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container p-6 shadow-sm border border-light-outline-variant/40 dark:border-dark-outline-variant/40 flex flex-col gap-4">
             <h1 className="font-display text-xl font-bold text-light-error dark:text-dark-error">
-              BoardRoom Connection Issue
+              Carrom Strike Connection Issue
             </h1>
             <p className="font-body text-sm text-light-on-surface-variant dark:text-dark-on-surface-variant break-words">
               {this.state.message}
@@ -37,7 +37,7 @@ export class ErrorBoundary extends React.Component<
               onClick={() => window.location.reload()}
               className="px-4 py-2.5 rounded-md bg-light-primary text-light-on-primary font-label text-sm font-semibold hover:bg-light-primary-container transition-colors"
             >
-              Reload BoardRoom
+              Reload Carrom Strike
             </button>
           </div>
         </div>

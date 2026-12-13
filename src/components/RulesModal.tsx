@@ -20,7 +20,7 @@ export function RulesModal({ open, onClose }: RulesModalProps) {
               menu_book
             </span>
             <h2 id="rules-modal-title" className="font-display text-headline-md truncate">
-              Official BoardRoom Carrom Rules
+              Official Carrom Strike Rules
             </h2>
           </div>
           <button

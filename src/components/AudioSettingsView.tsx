@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import type { AudioSettingsPrefs, PlayerPublicStats } from '../types/carrom';
+import { AvatarCropModal } from './AvatarCropModal';
 import { PlayerAvatar } from './PlayerAvatar';
 
 interface AudioSettingsViewProps {
@@ -11,6 +12,7 @@ interface AudioSettingsViewProps {
   onChangePrefs: (next: AudioSettingsPrefs) => void;
   onToggleDarkMode: () => void;
   onUpdateDisplayName: (newName: string) => Promise<void>;
+  onUpdateProfilePhoto: (croppedDataUrl: string) => Promise<void>;
   onSignOut: () => Promise<void>;
   onBack: () => void;
 }
@@ -23,6 +25,7 @@ export function AudioSettingsView({
   onChangePrefs,
   onToggleDarkMode,
   onUpdateDisplayName,
+  onUpdateProfilePhoto,
   onSignOut,
   onBack,
 }: AudioSettingsViewProps) {
@@ -31,6 +34,8 @@ export function AudioSettingsView({
   const [nameInput, setNameInput] = useState(activeName);
   const [savingName, setSavingName] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
+  const [cropFile, setCropFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setNameInput(activeName);
@@ -73,18 +78,45 @@ export function AudioSettingsView({
       </header>
 
       <main className="flex-1 flex flex-col gap-gutter-lg">
-        {/* Google Account Identity + Set Name */}
+        {/* Google Account Identity + Set Name + Upload & Crop Photo */}
         <section className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container p-gutter-md shadow-sm flex flex-col gap-gutter-sm">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const selected = e.target.files?.[0] ?? null;
+              if (selected) {
+                setCropFile(selected);
+              }
+              e.target.value = '';
+            }}
+          />
+
           <div className="flex items-center justify-between gap-gutter-sm">
             <div className="flex items-center gap-gutter-sm min-w-0">
-              <PlayerAvatar
-                src={myStats?.photoURL || user.photoURL || undefined}
-                name={activeName}
-                sizeClass="w-[clamp(2.5rem,2.2rem+1.2vw,3.3rem)] h-[clamp(2.5rem,2.2rem+1.2vw,3.3rem)]"
-                className="ring-2 ring-light-primary dark:ring-dark-primary"
-              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Upload and crop profile picture"
+                className="relative shrink-0 group rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+              >
+                <PlayerAvatar
+                  src={myStats?.photoURL || user.photoURL || undefined}
+                  name={activeName}
+                  sizeClass="w-[clamp(2.5rem,2.2rem+1.2vw,3.3rem)] h-[clamp(2.5rem,2.2rem+1.2vw,3.3rem)]"
+                  fallbackToStitch
+                  className="ring-2 ring-light-primary dark:ring-dark-primary"
+                />
+                <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-light-primary text-light-on-primary flex items-center justify-center shadow-sm ring-2 ring-light-surface-container-lowest dark:ring-dark-surface-container">
+                  <span className="material-symbols-outlined !text-[12px] leading-none" aria-hidden="true">
+                    photo_camera
+                  </span>
+                </span>
+              </button>
               <div className="flex flex-col min-w-0">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
                     {activeName}
                   </span>
@@ -97,6 +129,16 @@ export function AudioSettingsView({
                       edit
                     </span>
                     <span>Set Name</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary font-label text-label-sm hover:bg-light-surface-variant"
+                  >
+                    <span className="material-symbols-outlined text-xs" aria-hidden="true">
+                      add_a_photo
+                    </span>
+                    <span>Change Photo</span>
                   </button>
                 </div>
                 <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
@@ -299,6 +341,17 @@ export function AudioSettingsView({
           <span>Sign Out of Google</span>
         </button>
       </footer>
+
+      <AvatarCropModal
+        file={cropFile}
+        onCancel={() => setCropFile(null)}
+        onConfirm={async (croppedDataUrl) => {
+          await onUpdateProfilePhoto(croppedDataUrl);
+          setCropFile(null);
+          setSavedMsg('Profile photo updated');
+          setTimeout(() => setSavedMsg(''), 2500);
+        }}
+      />
     </div>
   );
 }

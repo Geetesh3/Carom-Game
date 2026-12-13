@@ -114,7 +114,7 @@ export function PrivateRoomSetupView({
   };
 
   const handleShareLink = () => {
-    const shareText = `Join my BoardRoom Carrom match! Room Code: ${room.roomCode} (${window.location.origin})`;
+    const shareText = `Join my Carrom Strike match! Room Code: ${room.roomCode} (${window.location.origin})`;
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(shareText).catch(() => {});
     }

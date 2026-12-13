@@ -30,7 +30,7 @@ export function LoginOnboardingView({
           </div>
           <div className="flex flex-col min-w-0">
             <span className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
-              BoardRoom
+              Carrom Strike
             </span>
             <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
               Carrom Club

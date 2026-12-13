@@ -40,7 +40,7 @@ service cloud.firestore {
         && data.uid == request.auth.uid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
-        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 32768))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -52,7 +52,7 @@ service cloud.firestore {
         && data.uid == request.auth.uid
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
         && isValidFriendCode(data.friendCode)
-        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 32768))
         && data.wins is int && data.wins >= 0 && data.wins <= 100000
         && data.matchesPlayed is int && data.matchesPlayed >= 0 && data.matchesPlayed <= 100000
         && data.queensCovered is int && data.queensCovered >= 0 && data.queensCovered <= 100000
@@ -66,7 +66,7 @@ service cloud.firestore {
         && isValidId(data.uid)
         && isValidFriendCode(data.friendCode)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
-        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 32768))
         && data.createdAt is timestamp;
     }
 
@@ -110,10 +110,10 @@ service cloud.firestore {
         && data.status in ['setup', 'waiting', 'playing', 'finished']
         && isValidId(data.hostUid)
         && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60
-        && (!('hostPhoto' in data) || (data.hostPhoto is string && data.hostPhoto.size() <= 512))
+        && (!('hostPhoto' in data) || (data.hostPhoto is string && data.hostPhoto.size() <= 32768))
         && data.guestUid is string && data.guestUid.size() <= 128
         && data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 60
-        && (!('guestPhoto' in data) || (data.guestPhoto is string && data.guestPhoto.size() <= 512))
+        && (!('guestPhoto' in data) || (data.guestPhoto is string && data.guestPhoto.size() <= 32768))
         && data.currentTurn in ['host', 'guest']
         && data.hostScore is int && data.hostScore >= 0 && data.hostScore <= 500
         && data.guestScore is int && data.guestScore >= 0 && data.guestScore <= 500
@@ -182,10 +182,10 @@ service cloud.firestore {
         && data.opponentType in ['pvp', 'bot']
         && isValidId(data.hostUid)
         && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60
-        && (!('hostPhoto' in data) || (data.hostPhoto is string && data.hostPhoto.size() <= 512))
+        && (!('hostPhoto' in data) || (data.hostPhoto is string && data.hostPhoto.size() <= 32768))
         && data.guestUid is string && data.guestUid.size() <= 128
         && data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 60
-        && (!('guestPhoto' in data) || (data.guestPhoto is string && data.guestPhoto.size() <= 512))
+        && (!('guestPhoto' in data) || (data.guestPhoto is string && data.guestPhoto.size() <= 32768))
         && data.hostScore is int && data.hostScore >= 0 && data.hostScore <= 500
         && data.guestScore is int && data.guestScore >= 0 && data.guestScore <= 500
         && data.hostPocketed is int && data.hostPocketed >= 0 && data.hostPocketed <= 9

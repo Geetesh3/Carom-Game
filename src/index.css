@@ -278,3 +278,12 @@
     animation: none !important;
   }
 }
+
+html.playing-locked,
+body.playing-locked {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  touch-action: none;
+}

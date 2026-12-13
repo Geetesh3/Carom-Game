@@ -729,8 +729,18 @@ function BoardRoomApp() {
     );
   }
 
+  const isPlayingScreen = Boolean(
+    user && !historyPreviewRoom && activeRoom?.status === 'playing'
+  );
+
   return (
-    <div className="min-h-screen bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface">
+    <div
+      className={`${
+        isPlayingScreen
+          ? 'h-[100dvh] max-h-[100dvh] overflow-hidden overscroll-none'
+          : 'min-h-screen'
+      } bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface`}
+    >
       {content}
       <RulesModal open={rulesOpen} onClose={() => setRulesOpen(false)} />
     </div>

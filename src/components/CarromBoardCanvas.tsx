@@ -107,6 +107,9 @@ export function CarromBoardCanvas({
   const lastSoundTimeRef = useRef(0);
   const committingRef = useRef(false);
 
+const CANCEL_PULL_DIST = 20;
+const MAX_PULL_DIST = 140;
+
   const [renderPieces, setRenderPieces] = useState<BoardPiece[]>(room.boardState);
   const [strikerPos, setStrikerPos] = useState<{ x: number; y: number }>(() => ({
     x: CENTER_X,
@@ -118,8 +121,8 @@ export function CarromBoardCanvas({
     powerPct: number;
     dragging: boolean;
   }>({
-    angleRad: 0.28,
-    powerPct: 68,
+    angleRad: 0,
+    powerPct: 0,
     dragging: false,
   });
   const [isAnimating, setIsAnimating] = useState(false);
@@ -278,6 +281,16 @@ export function CarromBoardCanvas({
     [isAnimating, onCommitShot, room]
   );
 
+  // Lock viewport scroll while playing screen is mounted
+  useEffect(() => {
+    document.documentElement.classList.add('playing-locked');
+    document.body.classList.add('playing-locked');
+    return () => {
+      document.documentElement.classList.remove('playing-locked');
+      document.body.classList.remove('playing-locked');
+    };
+  }, []);
+
   // Clean up animation frame on unmount
   useEffect(() => {
     return () => {
@@ -401,7 +414,7 @@ export function CarromBoardCanvas({
 
     if (dist <= 75) {
       e.currentTarget.setPointerCapture(e.pointerId);
-      setAimState((prev) => ({ ...prev, dragging: true }));
+      setAimState({ angleRad: 0, powerPct: 0, dragging: true });
     }
   };
 
@@ -414,19 +427,31 @@ export function CarromBoardCanvas({
     const dy = strikerView.y - viewPt.y;
     const pullDist = Math.hypot(dx, dy);
 
-    if (pullDist > 6) {
+    if (pullDist < CANCEL_PULL_DIST) {
+      // Pressure released back onto the striker -> cancel aim without moving/shooting
+      setAimState((prev) => ({ ...prev, powerPct: 0, dragging: true }));
+    } else {
       const angleRad = Math.atan2(dx, -dy);
-      const powerPct = Math.min(100, Math.max(8, (pullDist / 135) * 100));
+      const pullFrac = Math.min(
+        1,
+        (pullDist - CANCEL_PULL_DIST) / (MAX_PULL_DIST - CANCEL_PULL_DIST)
+      );
+      const powerPct = Math.max(8, Math.round(pullFrac * 100));
       setAimState({ angleRad, powerPct, dragging: true });
     }
   };
 
   const handlePointerUp = () => {
     if (!aimState.dragging) return;
-    const powerFrac = Math.min(1, Math.max(0.08, aimState.powerPct / 100));
-    setAimState((prev) => ({ ...prev, dragging: false }));
+    const armedPower = aimState.powerPct;
+    const shotAngle = aimState.angleRad;
+    setAimState({ angleRad: 0, powerPct: 0, dragging: false });
 
-    if (!isMyTurn || isAnimating) return;
+    // If pull pressure was released back into the cancel ring, do not move or shoot;
+    // the player can pull back again and release to shoot.
+    if (armedPower < 8 || !isMyTurn || isAnimating) return;
+
+    const powerFrac = Math.min(1, Math.max(0.08, armedPower / 100));
     const baselineY = myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
     if (!isStrikerPositionValid(strikerPos.x, baselineY, room.boardState)) {
       const safeX = findNearestValidStrikerX(strikerPos.x, baselineY, room.boardState);
@@ -434,12 +459,16 @@ export function CarromBoardCanvas({
     }
 
     const speed = 3.2 + Math.pow(powerFrac, 1.25) * 23.5;
-    const viewVx = Math.sin(aimState.angleRad) * speed;
-    const viewVy = -Math.cos(aimState.angleRad) * speed;
+    const viewVx = Math.sin(shotAngle) * speed;
+    const viewVy = -Math.cos(shotAngle) * speed;
 
     const physVx = flipForGuest ? -viewVx : viewVx;
     const physVy = flipForGuest ? -viewVy : viewVy;
     launchPhysicsShot(myRole, strikerPos.x, strikerPos.y, physVx, physVy);
+  };
+
+  const handlePointerCancel = () => {
+    setAimState({ angleRad: 0, powerPct: 0, dragging: false });
   };
 
   const handleEmojiClick = async (emoji: string, label: string) => {
@@ -485,7 +514,7 @@ export function CarromBoardCanvas({
   const secText = `0:${String(shotSeconds).padStart(2, '0')}`;
 
   return (
-    <div className="min-h-[100dvh] stitch-shell bg-light-surface dark:bg-dark-surface px-[clamp(0.45rem,1.8vw,0.85rem)] py-[clamp(0.35rem,1svh,0.75rem)] flex flex-col justify-between gap-[clamp(0.25rem,0.75svh,0.5rem)]">
+    <div className="h-[100dvh] max-h-[100dvh] overflow-hidden overscroll-none touch-none stitch-shell bg-light-surface dark:bg-dark-surface px-[clamp(0.45rem,1.8vw,0.85rem)] py-[clamp(0.35rem,1svh,0.75rem)] flex flex-col justify-between gap-[clamp(0.25rem,0.75svh,0.5rem)]">
       {/* Top Room Bar & Opponent HUD */}
       <header className="flex flex-col gap-[clamp(0.25rem,0.7svh,0.45rem)] shrink-0">
         <div className="flex items-center justify-between px-0.5 gap-gutter-xs">
@@ -598,7 +627,7 @@ export function CarromBoardCanvas({
       {/* Full-Bleed 1:1 Carrom Board */}
       <main className="relative flex-1 min-h-0 flex flex-col items-center justify-center gap-[clamp(0.25rem,0.75svh,0.45rem)]">
         <div
-          className="w-full max-w-[min(100%,49svh)] sm:max-w-[min(100%,52svh)] aspect-square rounded-xl p-[clamp(0.32rem,0.85vw,0.55rem)] shadow-md flex items-center justify-center transition-colors duration-state-change ease-state-change"
+          className="w-[min(100%,46dvh,calc(100dvh-17rem))] sm:w-[min(100%,49dvh,calc(100dvh-17.25rem))] min-w-[196px] aspect-square rounded-xl p-[clamp(0.32rem,0.85vw,0.55rem)] shadow-md flex items-center justify-center transition-colors duration-state-change ease-state-change"
           style={{ backgroundColor: theme.frame }}
         >
           <div className="relative w-full h-full rounded-lg bg-board-wood shadow-inner overflow-hidden flex items-center justify-center">
@@ -608,7 +637,7 @@ export function CarromBoardCanvas({
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
-              onPointerCancel={handlePointerUp}
+              onPointerCancel={handlePointerCancel}
               className="w-full h-full touch-none select-none"
               role="img"
               aria-label="Interactive 2-player Carrom board with discs and draggable striker"
@@ -911,7 +940,20 @@ export function CarromBoardCanvas({
               </g>
 
               {/* Touch Force & Target Direction Overlay */}
-              {isMyTurn && !isAnimating && (
+              {isMyTurn && !isAnimating && aimState.dragging && aimState.powerPct === 0 && (
+                <circle
+                  cx={strikerView.x}
+                  cy={strikerView.y}
+                  r={CANCEL_PULL_DIST + 16}
+                  fill="#A23E18"
+                  fillOpacity="0.1"
+                  stroke="#A23E18"
+                  strokeWidth="2"
+                  strokeDasharray="4 4"
+                />
+              )}
+
+              {isMyTurn && !isAnimating && aimState.dragging && aimState.powerPct >= 8 && (
                 <g>
                   <circle
                     cx={strikerView.x}
@@ -1005,10 +1047,12 @@ export function CarromBoardCanvas({
             disabled={!isMyTurn || isAnimating}
             onChange={(e) => handleSliderChange(Number(e.target.value))}
             aria-label="Position striker along baseline"
-            className="w-full accent-light-primary cursor-pointer disabled:opacity-50"
+            className="w-full touch-pan-x accent-light-primary cursor-pointer disabled:opacity-50"
           />
-          <span className="font-mono text-label-md text-light-primary dark:text-dark-primary tabular-nums">
-            {Math.round(aimState.powerPct)}%
+          <span className="font-mono text-label-md text-light-primary dark:text-dark-primary tabular-nums w-12 text-right shrink-0">
+            {aimState.dragging && aimState.powerPct === 0
+              ? 'Cancel'
+              : `${Math.round(aimState.powerPct)}%`}
           </span>
         </div>
       </main>

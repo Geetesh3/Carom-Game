@@ -1,0 +1,441 @@
+{
+  "entities": {
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private user account profile containing PII isolated to the account owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "PlayerPublic": {
+      "title": "PlayerPublic",
+      "description": "Public Carrom player stats, unique friend code, and display profile without PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "friendCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^BR-[A-Z0-9]{4,8}$"
+        },
+        "wins": {
+          "type": "integer"
+        },
+        "matchesPlayed": {
+          "type": "integer"
+        },
+        "queensCovered": {
+          "type": "integer"
+        },
+        "totalPoints": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "friendCode", "wins", "matchesPlayed", "queensCovered", "totalPoints", "updatedAt"]
+    },
+    "FriendEntry": {
+      "title": "FriendEntry",
+      "description": "Friend circle entry added by Unique UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "friendCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^BR-[A-Z0-9]{4,8}$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "friendCode", "displayName", "createdAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Authoritative live Carrom room, board theme, disc finish, and board state.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["classic", "disc-pool", "freestyle"]
+        },
+        "boardStyle": {
+          "type": "string",
+          "enum": ["classic", "emerald", "royal"]
+        },
+        "discStyle": {
+          "type": "string",
+          "enum": ["wood", "pearl", "tourney"]
+        },
+        "isPrivate": {
+          "type": "boolean"
+        },
+        "styleFinalized": {
+          "type": "boolean"
+        },
+        "opponentType": {
+          "type": "string",
+          "enum": ["pvp", "bot"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["setup", "waiting", "playing", "finished"]
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "hostPhoto": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "guestUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "guestName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "guestPhoto": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "currentTurn": {
+          "type": "string",
+          "enum": ["host", "guest"]
+        },
+        "hostScore": {
+          "type": "integer"
+        },
+        "guestScore": {
+          "type": "integer"
+        },
+        "hostPocketed": {
+          "type": "integer"
+        },
+        "guestPocketed": {
+          "type": "integer"
+        },
+        "queenStatus": {
+          "type": "string",
+          "enum": ["on_board", "pending_host", "pending_guest", "covered_host", "covered_guest"]
+        },
+        "winnerRole": {
+          "type": "string",
+          "enum": ["", "host", "guest"]
+        },
+        "winReason": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "lastShotSummary": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "turnCount": {
+          "type": "integer"
+        },
+        "voiceLive": {
+          "type": "boolean"
+        },
+        "rematchHostReady": {
+          "type": "boolean"
+        },
+        "rematchGuestReady": {
+          "type": "boolean"
+        },
+        "boardState": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomCode",
+        "mode",
+        "boardStyle",
+        "discStyle",
+        "isPrivate",
+        "styleFinalized",
+        "opponentType",
+        "status",
+        "hostUid",
+        "hostName",
+        "guestUid",
+        "guestName",
+        "currentTurn",
+        "hostScore",
+        "guestScore",
+        "hostPocketed",
+        "guestPocketed",
+        "queenStatus",
+        "winnerRole",
+        "winReason",
+        "lastShotSummary",
+        "turnCount",
+        "voiceLive",
+        "rematchHostReady",
+        "rematchGuestReady",
+        "boardState",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomCheer": {
+      "title": "RoomCheer",
+      "description": "Live cheer, emoji reaction, and glitter reaction sent inside a Carrom room.",
+      "type": "object",
+      "properties": {
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "targetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "cheerType": {
+          "type": "string",
+          "enum": ["gg", "queen", "glitter", "rematch", "emoji"]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["senderUid", "senderName", "targetName", "cheerType", "message", "createdAt"]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Immutable completed Carrom match summary.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["classic", "disc-pool", "freestyle"]
+        },
+        "opponentType": {
+          "type": "string",
+          "enum": ["pvp", "bot"]
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "hostPhoto": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "guestUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "guestName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "guestPhoto": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "hostScore": {
+          "type": "integer"
+        },
+        "guestScore": {
+          "type": "integer"
+        },
+        "hostPocketed": {
+          "type": "integer"
+        },
+        "guestPocketed": {
+          "type": "integer"
+        },
+        "queenStatus": {
+          "type": "string",
+          "enum": ["on_board", "pending_host", "pending_guest", "covered_host", "covered_guest"]
+        },
+        "winnerRole": {
+          "type": "string",
+          "enum": ["host", "guest"]
+        },
+        "winnerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "winReason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "recordedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomCode",
+        "mode",
+        "opponentType",
+        "hostUid",
+        "hostName",
+        "guestUid",
+        "guestName",
+        "hostScore",
+        "guestScore",
+        "hostPocketed",
+        "guestPocketed",
+        "queenStatus",
+        "winnerRole",
+        "winnerName",
+        "winReason",
+        "recordedBy",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Private user documents containing PII readable and writable only by the authenticated owner."
+    },
+    "/players/{playerId}": {
+      "schema": { "$ref": "#/entities/PlayerPublic" },
+      "description": "Public player leaderboard, friendCode, and stats documents without PII."
+    },
+    "/players/{playerId}/friends/{friendUid}": {
+      "schema": { "$ref": "#/entities/FriendEntry" },
+      "description": "Owner-scoped friend circle entries added via unique friendCode."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Live Carrom match rooms keyed by room code."
+    },
+    "/rooms/{roomId}/cheers/{cheerId}": {
+      "schema": { "$ref": "#/entities/RoomCheer" },
+      "description": "Live cheer and emoji reactions inside a Carrom room."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Completed Carrom match records scoped to match participants."
+    }
+  }
+}

@@ -1,0 +1,711 @@
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { updateProfile, type User } from 'firebase/auth';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { createInitialBoard, type TurnResolution } from '../engine/carromPhysics';
+import {
+  STITCH_TARA_AVATAR_URL,
+  type BoardStyle,
+  type CheerType,
+  type DiscStyle,
+  type FriendEntry,
+  type GameMode,
+  type MatchRecord,
+  type OpponentType,
+  type PlayerPublicStats,
+  type PlayerRole,
+  type RoomDocument,
+} from '../types/carrom';
+
+function sanitizeName(name: string | null | undefined, fallback = 'Player'): string {
+  const cleaned = (name || fallback).trim().slice(0, 60);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function sanitizePhoto(url: string | null | undefined): string {
+  return (url || '').trim().slice(0, 512);
+}
+
+export function generateFriendCode(uid: string): string {
+  let hash = 0;
+  for (let i = 0; i < uid.length; i++) {
+    hash = (hash * 31 + uid.charCodeAt(i)) % 9000;
+  }
+  const num = 1000 + Math.abs(hash);
+  return `BR-${num}`;
+}
+
+export function normalizeFriendCode(raw: string): string {
+  const cleaned = raw.toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  if (/^\d{4,6}$/.test(cleaned)) {
+    return `BR-${cleaned}`;
+  }
+  return cleaned.slice(0, 12);
+}
+
+export function generateRoomCode(): string {
+  const num = Math.floor(100 + Math.random() * 900);
+  return `KRM-${num}`;
+}
+
+export function normalizeRoomCode(raw: string): string {
+  return raw
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 16);
+}
+
+export async function updatePlayerDisplayName(
+  user: User,
+  rawName: string
+): Promise<string> {
+  const displayName = sanitizeName(rawName, 'Carrom Player');
+  await updateProfile(user, { displayName });
+
+  const uid = user.uid;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      displayName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+
+  try {
+    await updateDoc(doc(db, 'players', uid), {
+      displayName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `players/${uid}`);
+  }
+
+  return displayName;
+}
+
+export async function syncUserProfile(user: User): Promise<PlayerPublicStats> {
+  const uid = user.uid;
+  const displayName = sanitizeName(user.displayName, 'Carrom Player');
+  const photoURL = sanitizePhoto(user.photoURL);
+  const email = (user.email || `${uid}@users.boardroom.local`).slice(0, 254);
+  const defaultFriendCode = generateFriendCode(uid);
+
+  const userRef = doc(db, 'users', uid);
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      await setDoc(userRef, {
+        uid,
+        email,
+        displayName,
+        photoURL,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(userRef, {
+        displayName,
+        photoURL,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+  }
+
+  const playerRef = doc(db, 'players', uid);
+  try {
+    const pSnap = await getDoc(playerRef);
+    if (!pSnap.exists()) {
+      const initialStats: PlayerPublicStats = {
+        uid,
+        displayName,
+        photoURL,
+        friendCode: defaultFriendCode,
+        wins: 0,
+        matchesPlayed: 0,
+        queensCovered: 0,
+        totalPoints: 0,
+      };
+      await setDoc(playerRef, {
+        ...initialStats,
+        updatedAt: serverTimestamp(),
+      });
+      return initialStats;
+    } else {
+      const existing = pSnap.data() as Partial<PlayerPublicStats>;
+      const friendCode = existing.friendCode || defaultFriendCode;
+      await updateDoc(playerRef, {
+        displayName,
+        photoURL,
+        friendCode,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        uid,
+        displayName,
+        photoURL,
+        friendCode,
+        wins: existing.wins ?? 0,
+        matchesPlayed: existing.matchesPlayed ?? 0,
+        queensCovered: existing.queensCovered ?? 0,
+        totalPoints: existing.totalPoints ?? 0,
+      };
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `players/${uid}`);
+  }
+}
+
+export async function createRoom(params: {
+  user: User;
+  mode: GameMode;
+  boardStyle?: BoardStyle;
+  discStyle?: DiscStyle;
+  isPrivate?: boolean;
+  opponentType: OpponentType;
+  startImmediately?: boolean;
+  customCode?: string;
+}): Promise<RoomDocument> {
+  const {
+    user,
+    mode,
+    boardStyle = 'classic',
+    discStyle = 'wood',
+    isPrivate = true,
+    opponentType,
+    startImmediately = false,
+    customCode,
+  } = params;
+
+  let roomCode = customCode ? normalizeRoomCode(customCode) : generateRoomCode();
+  if (roomCode.length < 4) {
+    roomCode = generateRoomCode();
+  }
+
+  const existingRef = doc(db, 'rooms', roomCode);
+  try {
+    const existingSnap = await getDoc(existingRef);
+    if (existingSnap.exists()) {
+      if (customCode) {
+        throw new Error(`Room ${roomCode} already exists. Join it or pick another code.`);
+      }
+      roomCode = `${roomCode.slice(0, 8)}-${Math.floor(10 + Math.random() * 89)}`;
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('already exists')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, `rooms/${roomCode}`);
+  }
+
+  const hostName = sanitizeName(user.displayName, 'Vikram');
+  const hostPhoto = sanitizePhoto(user.photoURL);
+  const initialBoard = createInitialBoard(mode);
+  const status =
+    opponentType === 'bot' && startImmediately
+      ? ('playing' as const)
+      : opponentType === 'bot'
+      ? ('setup' as const)
+      : ('waiting' as const);
+
+  const payload = {
+    roomCode,
+    mode,
+    boardStyle,
+    discStyle,
+    isPrivate,
+    styleFinalized: true,
+    opponentType,
+    status,
+    hostUid: user.uid,
+    hostName,
+    hostPhoto,
+    guestUid: opponentType === 'bot' ? 'BOT_TARA' : '',
+    guestName: opponentType === 'bot' ? 'Tara' : 'Open Seat',
+    guestPhoto: opponentType === 'bot' ? STITCH_TARA_AVATAR_URL : '',
+    currentTurn: 'host' as const,
+    hostScore: 0,
+    guestScore: 0,
+    hostPocketed: 0,
+    guestPocketed: 0,
+    queenStatus: 'on_board' as const,
+    winnerRole: '' as const,
+    winReason: '',
+    lastShotSummary:
+      opponentType === 'bot'
+        ? 'Break shot ready — sink white pieces'
+        : 'Waiting for opponent to join room',
+    turnCount: 0,
+    voiceLive: true,
+    rematchHostReady: false,
+    rematchGuestReady: false,
+    boardState: initialBoard,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'rooms', roomCode), payload);
+    return payload as unknown as RoomDocument;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `rooms/${roomCode}`);
+  }
+}
+
+export async function updateRoomSetup(
+  roomCode: string,
+  updates: {
+    mode?: GameMode;
+    boardStyle?: BoardStyle;
+    discStyle?: DiscStyle;
+    isPrivate?: boolean;
+    styleFinalized?: boolean;
+    opponentType?: OpponentType;
+    status?: 'setup' | 'waiting' | 'playing';
+  }
+) {
+  const ref = doc(db, 'rooms', roomCode);
+  const patch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.mode) {
+    patch.mode = updates.mode;
+    patch.boardState = createInitialBoard(updates.mode);
+  }
+  if (updates.boardStyle) patch.boardStyle = updates.boardStyle;
+  if (updates.discStyle) patch.discStyle = updates.discStyle;
+  if (typeof updates.isPrivate === 'boolean') patch.isPrivate = updates.isPrivate;
+  if (typeof updates.styleFinalized === 'boolean') {
+    patch.styleFinalized = updates.styleFinalized;
+  }
+  if (updates.opponentType) {
+    patch.opponentType = updates.opponentType;
+    if (updates.opponentType === 'bot') {
+      patch.guestUid = 'BOT_TARA';
+      patch.guestName = 'Tara';
+      patch.guestPhoto = STITCH_TARA_AVATAR_URL;
+      patch.lastShotSummary = 'Tara joined — break shot ready';
+    } else {
+      patch.guestUid = '';
+      patch.guestName = 'Open Seat';
+      patch.guestPhoto = '';
+      patch.lastShotSummary = 'Waiting for opponent to join room';
+    }
+  }
+  if (updates.status) {
+    patch.status = updates.status;
+    if (updates.status === 'playing') {
+      patch.lastShotSummary = 'Match started — break shot ready';
+    }
+  }
+
+  try {
+    await updateDoc(ref, patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomCode}`);
+  }
+}
+
+export async function findRoomPreview(roomCode: string): Promise<RoomDocument | null> {
+  const code = normalizeRoomCode(roomCode);
+  if (!/^[A-Z0-9-]{4,16}$/.test(code)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'rooms', code));
+    if (!snap.exists()) return null;
+    return snap.data() as RoomDocument;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `rooms/${code}`);
+  }
+}
+
+export async function joinRoom(params: {
+  roomCode: string;
+  user: User;
+}): Promise<RoomDocument> {
+  const code = normalizeRoomCode(params.roomCode);
+  if (!/^[A-Z0-9-]{4,16}$/.test(code)) {
+    throw new Error('Enter a valid room code (4–16 letters, numbers, or hyphens).');
+  }
+
+  const ref = doc(db, 'rooms', code);
+  let snap;
+  try {
+    snap = await getDoc(ref);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `rooms/${code}`);
+  }
+
+  if (!snap.exists()) {
+    throw new Error(`Room ${code} was not found.`);
+  }
+
+  const room = snap.data() as RoomDocument;
+  if (room.hostUid === params.user.uid || room.guestUid === params.user.uid) {
+    return room;
+  }
+
+  if (
+    !['setup', 'waiting'].includes(room.status) ||
+    room.opponentType !== 'pvp' ||
+    room.guestUid !== ''
+  ) {
+    throw new Error(`Room ${code} is already full or in progress.`);
+  }
+
+  const guestName = sanitizeName(params.user.displayName, 'Tara');
+  const guestPhoto = sanitizePhoto(params.user.photoURL);
+
+  try {
+    await updateDoc(ref, {
+      guestUid: params.user.uid,
+      guestName,
+      guestPhoto,
+      status: 'waiting',
+      lastShotSummary: `${guestName} joined the table — customize board & start!`,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      ...room,
+      guestUid: params.user.uid,
+      guestName,
+      guestPhoto,
+      status: 'waiting',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${code}`);
+  }
+}
+
+export async function submitShotResult(
+  roomCode: string,
+  resolution: TurnResolution,
+  nextTurnCount: number
+) {
+  const ref = doc(db, 'rooms', roomCode);
+  try {
+    await updateDoc(ref, {
+      boardState: resolution.nextBoard,
+      currentTurn: resolution.nextTurn,
+      hostScore: Math.round(resolution.hostScore),
+      guestScore: Math.round(resolution.guestScore),
+      hostPocketed: Math.round(resolution.hostPocketed),
+      guestPocketed: Math.round(resolution.guestPocketed),
+      queenStatus: resolution.nextQueenStatus,
+      status: resolution.status,
+      winnerRole: resolution.winnerRole,
+      winReason: resolution.winReason.slice(0, 140),
+      lastShotSummary: resolution.summary.slice(0, 140),
+      turnCount: Math.round(nextTurnCount),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomCode}`);
+  }
+}
+
+export async function toggleRoomVoice(roomCode: string, voiceLive: boolean) {
+  const ref = doc(db, 'rooms', roomCode);
+  try {
+    await updateDoc(ref, {
+      voiceLive,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomCode}`);
+  }
+}
+
+export async function voteOrResetRematch(params: {
+  room: RoomDocument;
+  myRole: PlayerRole;
+}) {
+  const { room, myRole } = params;
+  const ref = doc(db, 'rooms', room.roomCode);
+
+  const otherReady =
+    room.opponentType === 'bot' ||
+    (myRole === 'host' ? room.rematchGuestReady : room.rematchHostReady);
+
+  try {
+    if (otherReady) {
+      await updateDoc(ref, {
+        status: 'playing',
+        currentTurn: 'host',
+        hostScore: 0,
+        guestScore: 0,
+        hostPocketed: 0,
+        guestPocketed: 0,
+        queenStatus: 'on_board',
+        winnerRole: '',
+        winReason: '',
+        lastShotSummary: 'Rematch begun — break shot ready',
+        turnCount: 0,
+        rematchHostReady: false,
+        rematchGuestReady: false,
+        boardState: createInitialBoard(room.mode),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (myRole === 'host') {
+      await updateDoc(ref, {
+        rematchHostReady: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        rematchGuestReady: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomCode}`);
+  }
+}
+
+export async function cancelWaitingRoom(roomCode: string) {
+  try {
+    await deleteDoc(doc(db, 'rooms', roomCode));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `rooms/${roomCode}`);
+  }
+}
+
+export async function sendRoomCheer(params: {
+  roomCode: string;
+  senderUid: string;
+  senderName: string;
+  targetName: string;
+  cheerType: CheerType;
+  message: string;
+}) {
+  const path = `rooms/${params.roomCode}/cheers`;
+  try {
+    await addDoc(collection(db, 'rooms', params.roomCode, 'cheers'), {
+      senderUid: params.senderUid,
+      senderName: sanitizeName(params.senderName, 'Player'),
+      targetName: sanitizeName(params.targetName, 'Opponent'),
+      cheerType: params.cheerType,
+      message: params.message.slice(0, 80),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function recordCompletedMatch(params: {
+  room: RoomDocument;
+  resolution: TurnResolution;
+  myUid: string;
+}) {
+  const { room, resolution, myUid } = params;
+  if (resolution.status !== 'finished' || !resolution.winnerRole) return;
+
+  const matchId = `${room.roomCode}_${Date.now()}`.replace(/[^a-zA-Z0-9_-]/g, '');
+  const winnerName =
+    resolution.winnerRole === 'host' ? room.hostName : room.guestName;
+
+  try {
+    await setDoc(doc(db, 'matches', matchId), {
+      roomCode: room.roomCode,
+      mode: room.mode,
+      opponentType: room.opponentType,
+      hostUid: room.hostUid,
+      hostName: sanitizeName(room.hostName),
+      hostPhoto: sanitizePhoto(room.hostPhoto),
+      guestUid: room.guestUid,
+      guestName: sanitizeName(room.guestName),
+      guestPhoto: sanitizePhoto(room.guestPhoto),
+      hostScore: Math.round(resolution.hostScore),
+      guestScore: Math.round(resolution.guestScore),
+      hostPocketed: Math.round(resolution.hostPocketed),
+      guestPocketed: Math.round(resolution.guestPocketed),
+      queenStatus: resolution.nextQueenStatus,
+      winnerRole: resolution.winnerRole,
+      winnerName: sanitizeName(winnerName),
+      winReason: resolution.winReason.slice(0, 140),
+      recordedBy: myUid,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `matches/${matchId}`);
+  }
+
+  await recordMyFinishedRoomStats({
+    myUid,
+    isHost: myUid === room.hostUid,
+    winnerRole: resolution.winnerRole,
+    queenStatus: resolution.nextQueenStatus,
+    myScore: myUid === room.hostUid ? resolution.hostScore : resolution.guestScore,
+  });
+}
+
+export async function recordMyFinishedRoomStats(params: {
+  myUid: string;
+  isHost: boolean;
+  winnerRole: PlayerRole;
+  queenStatus: RoomDocument['queenStatus'];
+  myScore: number;
+}) {
+  const { myUid, isHost, winnerRole, queenStatus, myScore } = params;
+  const iWon = (isHost && winnerRole === 'host') || (!isHost && winnerRole === 'guest');
+  const iCoveredQueen =
+    (isHost && queenStatus === 'covered_host') ||
+    (!isHost && queenStatus === 'covered_guest');
+
+  try {
+    await updateDoc(doc(db, 'players', myUid), {
+      wins: increment(iWon ? 1 : 0),
+      matchesPlayed: increment(1),
+      queensCovered: increment(iCoveredQueen ? 1 : 0),
+      totalPoints: increment(Math.round(myScore)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `players/${myUid}`);
+  }
+}
+
+export async function fetchOpenWaitingRooms(): Promise<RoomDocument[]> {
+  try {
+    const q = query(
+      collection(db, 'rooms'),
+      where('status', '==', 'waiting'),
+      limit(16)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as RoomDocument)
+      .filter((r) => !r.isPrivate)
+      .sort((a, b) => {
+        const at = (a.createdAt as { seconds?: number })?.seconds || 0;
+        const bt = (b.createdAt as { seconds?: number })?.seconds || 0;
+        return bt - at;
+      })
+      .slice(0, 8);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'rooms');
+  }
+}
+
+export async function fetchMyRecentMatches(uid: string): Promise<MatchRecord[]> {
+  try {
+    const qHost = query(
+      collection(db, 'matches'),
+      where('hostUid', '==', uid),
+      limit(15)
+    );
+    const qGuest = query(
+      collection(db, 'matches'),
+      where('guestUid', '==', uid),
+      limit(15)
+    );
+    const [hostSnap, guestSnap] = await Promise.all([getDocs(qHost), getDocs(qGuest)]);
+    const map = new Map<string, MatchRecord>();
+    hostSnap.docs.forEach((d) => map.set(d.id, { id: d.id, ...(d.data() as MatchRecord) }));
+    guestSnap.docs.forEach((d) => map.set(d.id, { id: d.id, ...(d.data() as MatchRecord) }));
+    return Array.from(map.values())
+      .sort((a, b) => {
+        const at = (a.createdAt as { seconds?: number })?.seconds || 0;
+        const bt = (b.createdAt as { seconds?: number })?.seconds || 0;
+        return bt - at;
+      })
+      .slice(0, 10);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'matches');
+  }
+}
+
+export async function fetchLeaderboard(): Promise<PlayerPublicStats[]> {
+  try {
+    const q = query(
+      collection(db, 'players'),
+      orderBy('wins', 'desc'),
+      limit(12)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as PlayerPublicStats);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'players');
+  }
+}
+
+export async function fetchMyFriends(uid: string): Promise<FriendEntry[]> {
+  try {
+    const q = query(
+      collection(db, 'players', uid, 'friends'),
+      orderBy('createdAt', 'desc'),
+      limit(20)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as FriendEntry);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `players/${uid}/friends`);
+  }
+}
+
+export async function addFriendByCode(
+  myUid: string,
+  rawFriendCode: string
+): Promise<FriendEntry> {
+  const code = normalizeFriendCode(rawFriendCode);
+  if (!/^BR-[A-Z0-9]{4,8}$/.test(code)) {
+    throw new Error('Enter a valid UID like BR-5049.');
+  }
+
+  try {
+    const q = query(
+      collection(db, 'players'),
+      where('friendCode', '==', code),
+      limit(1)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      throw new Error(`No BoardRoom player found with UID ${code}.`);
+    }
+    const target = snap.docs[0].data() as PlayerPublicStats;
+    if (target.uid === myUid) {
+      throw new Error('That is your own Unique UID.');
+    }
+
+    const entry: FriendEntry = {
+      uid: target.uid,
+      friendCode: target.friendCode || code,
+      displayName: sanitizeName(target.displayName, 'Player'),
+      photoURL: sanitizePhoto(target.photoURL),
+    };
+
+    await setDoc(doc(db, 'players', myUid, 'friends', target.uid), {
+      ...entry,
+      createdAt: serverTimestamp(),
+    });
+
+    return entry;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Enter a valid UID') ||
+        error.message.includes('No BoardRoom player') ||
+        error.message.includes('your own Unique UID'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `players/${myUid}/friends`);
+  }
+}

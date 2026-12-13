@@ -120,6 +120,8 @@ export interface AudioSettingsPrefs {
   noiseCancellation: boolean;
   sfxVolume: number; // 0..100
   hapticsEnabled: boolean;
+  ambientSoundsEnabled: boolean;
+  victoryFanfareEnabled: boolean;
 }
 
 export interface RoomLiveTurn {

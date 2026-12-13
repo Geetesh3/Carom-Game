@@ -27,7 +27,7 @@ import {
 import type { WebRTCVoiceState } from '../hooks/useWebRTCVoice';
 import { db } from '../lib/firebase';
 import { soundFX } from '../lib/sound';
-import { publishLiveTurnState } from '../services/roomService';
+import { publishLiveTurnState, saveLastAssignedColor } from '../services/roomService';
 import {
   formatModeLabel,
   STITCH_AVATAR_URL,
@@ -147,6 +147,25 @@ export function CarromBoardCanvas({
     isAiming: boolean;
   } | null>(null);
 
+  const strikerGroupRef = useRef<SVGGElement | null>(null);
+  const pieceNodeMapRef = useRef<Map<string, SVGGElement>>(new Map());
+  const aimCancelRingRef = useRef<SVGCircleElement | null>(null);
+  const aimActiveGroupRef = useRef<SVGGElement | null>(null);
+  const powerRingRef = useRef<SVGCircleElement | null>(null);
+  const tailLineRef = useRef<SVGLineElement | null>(null);
+  const trajLineRef = useRef<SVGLineElement | null>(null);
+  const forceArrowRef = useRef<SVGGElement | null>(null);
+  const powerReadoutRef = useRef<HTMLSpanElement | null>(null);
+  const aimDraftRef = useRef<{
+    angleRad: number;
+    powerPct: number;
+    dragging: boolean;
+  }>({ angleRad: 0, powerPct: 0, dragging: false });
+  const strikerPosRef = useRef<{ x: number; y: number }>({
+    x: CENTER_X,
+    y: myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y,
+  });
+
   const CANCEL_PULL_DIST = 20;
   const MAX_PULL_DIST = 140;
 
@@ -156,15 +175,6 @@ export function CarromBoardCanvas({
     y: myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y,
   }));
   const [sliderX, setSliderX] = useState(CENTER_X);
-  const [aimState, setAimState] = useState<{
-    angleRad: number; // angle from striker in view coords (0 = straight up)
-    powerPct: number;
-    dragging: boolean;
-  }>({
-    angleRad: 0,
-    powerPct: 0,
-    dragging: false,
-  });
   const [oppAimView, setOppAimView] = useState<{
     angleRad: number;
     powerPct: number;
@@ -233,17 +243,23 @@ export function CarromBoardCanvas({
         activeBaselineY,
         room.boardState
       );
-      setStrikerPos({ x: validX, y: activeBaselineY });
+      const nextStriker = { x: validX, y: activeBaselineY };
+      strikerPosRef.current = nextStriker;
+      setStrikerPos(nextStriker);
       setSliderX(validX);
+      if (strikerGroupRef.current) {
+        strikerGroupRef.current.style.display = '';
+      }
       setShotSeconds(15);
       setOppAimView({ angleRad: 0, powerPct: 0, dragging: false });
       setOppActionLabel('');
     }
   }, [room.boardState, room.currentTurn, room.turnCount, isAnimating]);
 
-  // Show V/S & Assigned Disc Color Pop-Up when a match/rematch starts at turn 0
+  // Persist user's assigned color on turn 0 so every New Game changes color, and show V/S pop-up
   useEffect(() => {
     if (room.status === 'playing' && room.turnCount === 0) {
+      saveLastAssignedColor(myUid, myColor);
       if (!shownVsTurnZeroRef.current) {
         shownVsTurnZeroRef.current = true;
         setShowVsModal(true);
@@ -252,7 +268,7 @@ export function CarromBoardCanvas({
     } else {
       shownVsTurnZeroRef.current = false;
     }
-  }, [room.status, room.turnCount]);
+  }, [room.status, room.turnCount, myUid, myColor]);
 
   useEffect(() => {
     if (!showVsModal) return;
@@ -404,7 +420,7 @@ export function CarromBoardCanvas({
     [isMyTurn, myRole, myUid, room.opponentType, room.roomCode, room.turnCount]
   );
 
-  // Run 60fps physics loop for a shot (commitResult=false when replaying opponent shot live)
+  // Zero-rerender fixed-timestep interpolated physics loop for buttery-smooth 60/120fps gameplay
   const launchPhysicsShot = useCallback(
     (
       shooterRole: PlayerRole,
@@ -428,46 +444,99 @@ export function CarromBoardCanvas({
       soundFX.playStrike(Math.min(1, speed / 24));
 
       const turnAtLaunch = room.turnCount;
+      const FIXED_STEP_MS = 1000 / 60;
+      let lastTime = performance.now();
+      let accumulator = 0;
+      let prevPos = bodies.map((b) => ({ x: b.x, y: b.y }));
+      let stillMoving = true;
 
-      const step = () => {
+      const step = (now: number) => {
         const currentBodies = simBodiesRef.current;
         if (!currentBodies) return;
 
-        const events = stepPhysicsFrame(currentBodies);
-        const now = performance.now();
-        if (events.maxCollisionImpulse > 0.16 && now - lastSoundTimeRef.current > 36) {
-          soundFX.playClack(Math.min(1, events.maxCollisionImpulse));
+        const dt = Math.min(48, Math.max(0, now - lastTime));
+        lastTime = now;
+        accumulator += dt;
+
+        let subCount = 0;
+        let maxImpulse = 0;
+        const pocketedThisFrame: ('white' | 'black' | 'queen' | 'striker')[] = [];
+
+        while (accumulator >= FIXED_STEP_MS && subCount < 3 && stillMoving) {
+          for (let i = 0; i < currentBodies.length; i++) {
+            prevPos[i].x = currentBodies[i].x;
+            prevPos[i].y = currentBodies[i].y;
+          }
+          const events = stepPhysicsFrame(currentBodies);
+          stillMoving = events.anyMoving;
+          if (events.maxCollisionImpulse > maxImpulse) {
+            maxImpulse = events.maxCollisionImpulse;
+          }
+          for (const pt of events.newlyPocketed) {
+            pocketedThisFrame.push(pt);
+          }
+          accumulator -= FIXED_STEP_MS;
+          subCount++;
+        }
+
+        if (maxImpulse > 0.16 && now - lastSoundTimeRef.current > 36) {
+          soundFX.playClack(Math.min(1, maxImpulse));
           lastSoundTimeRef.current = now;
         }
-        for (const pType of events.newlyPocketed) {
+        for (const pType of pocketedThisFrame) {
           if (pType === 'striker') soundFX.playFoul();
           else soundFX.playPocket(pType === 'queen');
         }
 
-        const strikerBody = currentBodies.find((b) => b.id === 'striker');
-        if (strikerBody) {
-          setStrikerPos({ x: strikerBody.x, y: strikerBody.y });
-        }
-        setRenderPieces(
-          currentBodies
-            .filter((b) => b.type !== 'striker')
-            .map((b) => ({
-              id: b.id,
-              type: b.type as BoardPiece['type'],
-              x: b.x,
-              y: b.y,
-              pocketed: b.pocketed,
-            }))
-        );
+        const alpha = stillMoving ? Math.min(1, accumulator / FIXED_STEP_MS) : 1;
 
-        if (events.anyMoving) {
+        for (let i = 0; i < currentBodies.length; i++) {
+          const b = currentBodies[i];
+          const px = prevPos[i].x + (b.x - prevPos[i].x) * alpha;
+          const py = prevPos[i].y + (b.y - prevPos[i].y) * alpha;
+          const vxDraw = flipForGuest ? BOARD_SIZE - px : px;
+          const vyDraw = flipForGuest ? BOARD_SIZE - py : py;
+
+          if (b.id === 'striker') {
+            const sNode = strikerGroupRef.current;
+            if (sNode) {
+              sNode.setAttribute('transform', `translate(${vxDraw}, ${vyDraw})`);
+              sNode.style.display = b.pocketed ? 'none' : '';
+            }
+          } else {
+            const pNode = pieceNodeMapRef.current.get(b.id);
+            if (pNode) {
+              pNode.setAttribute('transform', `translate(${vxDraw}, ${vyDraw})`);
+              pNode.style.display = b.pocketed ? 'none' : '';
+            }
+          }
+        }
+
+        if (stillMoving) {
           animFrameRef.current = requestAnimationFrame(step);
         } else {
           animFrameRef.current = null;
           simBodiesRef.current = null;
 
+          const finalStriker = currentBodies.find((b) => b.id === 'striker');
+          if (finalStriker) {
+            const nextStriker = { x: finalStriker.x, y: finalStriker.y };
+            strikerPosRef.current = nextStriker;
+            setStrikerPos(nextStriker);
+          }
+          setRenderPieces(
+            currentBodies
+              .filter((b) => b.type !== 'striker')
+              .map((b) => ({
+                id: b.id,
+                type: b.type as BoardPiece['type'],
+                x: b.x,
+                y: b.y,
+                pocketed: b.pocketed,
+              }))
+          );
+
           if (!commitResult) {
-            // Keep simulated end positions on screen briefly until authoritative room turn commits
             waitingServerTurnRef.current = turnAtLaunch;
             setIsAnimating(false);
             window.setTimeout(() => {
@@ -491,10 +560,6 @@ export function CarromBoardCanvas({
             prevGuestScore: room.guestScore,
           });
 
-          if (resolution.status === 'finished') {
-            soundFX.playVictory();
-          }
-
           setIsAnimating(false);
           committingRef.current = true;
           onCommitShot(resolution).finally(() => {
@@ -505,7 +570,7 @@ export function CarromBoardCanvas({
 
       animFrameRef.current = requestAnimationFrame(step);
     },
-    [hostColor, isAnimating, onCommitShot, room]
+    [flipForGuest, hostColor, isAnimating, onCommitShot, room]
   );
 
   // Lock viewport scroll while playing screen is mounted
@@ -719,6 +784,80 @@ export function CarromBoardCanvas({
     onCommitShot,
   ]);
 
+  const syncAimOverlayDom = useCallback(
+    (svX: number, svY: number, angleRad: number, powerPct: number, dragging: boolean) => {
+      const cancelRing = aimCancelRingRef.current;
+      const activeGroup = aimActiveGroupRef.current;
+      const powerText = powerReadoutRef.current;
+
+      if (!dragging) {
+        if (cancelRing) cancelRing.style.display = 'none';
+        if (activeGroup) activeGroup.style.display = 'none';
+        if (powerText) powerText.textContent = '0%';
+        return;
+      }
+
+      if (powerPct < 8) {
+        if (cancelRing) {
+          cancelRing.setAttribute('cx', String(svX));
+          cancelRing.setAttribute('cy', String(svY));
+          cancelRing.style.display = '';
+        }
+        if (activeGroup) activeGroup.style.display = 'none';
+        if (powerText) powerText.textContent = 'Cancel';
+        return;
+      }
+
+      if (cancelRing) cancelRing.style.display = 'none';
+      if (activeGroup) activeGroup.style.display = '';
+
+      const pRingRadius = 46 + (powerPct / 100) * 74;
+      const tLen = 26 + (powerPct / 100) * 60;
+      const trLen = 140 + (powerPct / 100) * 195;
+      const aDeg = (angleRad * 180) / Math.PI;
+      const aScale = 0.78 + (powerPct / 100) * 0.56;
+      const sinA = Math.sin(angleRad);
+      const cosA = Math.cos(angleRad);
+
+      if (powerRingRef.current) {
+        powerRingRef.current.setAttribute('cx', String(svX));
+        powerRingRef.current.setAttribute('cy', String(svY));
+        powerRingRef.current.setAttribute('r', String(pRingRadius));
+      }
+      if (tailLineRef.current) {
+        tailLineRef.current.setAttribute('x1', String(svX));
+        tailLineRef.current.setAttribute('y1', String(svY));
+        tailLineRef.current.setAttribute('x2', String(svX - sinA * tLen));
+        tailLineRef.current.setAttribute('y2', String(svY + cosA * tLen));
+      }
+      if (trajLineRef.current) {
+        trajLineRef.current.setAttribute('x1', String(svX));
+        trajLineRef.current.setAttribute('y1', String(svY));
+        trajLineRef.current.setAttribute('x2', String(svX + sinA * trLen));
+        trajLineRef.current.setAttribute('y2', String(svY - cosA * trLen));
+      }
+      if (forceArrowRef.current) {
+        forceArrowRef.current.setAttribute(
+          'transform',
+          `translate(${svX}, ${svY}) rotate(${aDeg.toFixed(1)}) scale(1, ${aScale.toFixed(2)})`
+        );
+      }
+      if (powerText) {
+        powerText.textContent = `${Math.round(powerPct)}%`;
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!isMyTurn || isAnimating) {
+      if (aimDraftRef.current.dragging) {
+        aimDraftRef.current = { angleRad: 0, powerPct: 0, dragging: false };
+      }
+      syncAimOverlayDom(0, 0, 0, 0, false);
+    }
+  }, [isMyTurn, isAnimating, syncAimOverlayDom]);
+
   const getSvgViewPoint = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
     if (!svg) return { x: CENTER_X, y: CENTER_Y };
@@ -734,8 +873,14 @@ export function CarromBoardCanvas({
     const baselineY = myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
     const physX = flipForGuest ? BOARD_SIZE - nextViewX : nextViewX;
     const validPhysX = findNearestValidStrikerX(physX, baselineY, room.boardState);
-    setStrikerPos({ x: validPhysX, y: baselineY });
-    setSliderX(flipForGuest ? BOARD_SIZE - validPhysX : validPhysX);
+    const nextPos = { x: validPhysX, y: baselineY };
+    strikerPosRef.current = nextPos;
+    const sv = toView(validPhysX, baselineY);
+    if (strikerGroupRef.current) {
+      strikerGroupRef.current.setAttribute('transform', `translate(${sv.x}, ${sv.y})`);
+    }
+    setStrikerPos(nextPos);
+    setSliderX(sv.x);
     queueLiveTurnBroadcast({
       strikerX: validPhysX,
       physAngleRad: 0,
@@ -747,29 +892,33 @@ export function CarromBoardCanvas({
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!isMyTurn || isAnimating) return;
     const viewPt = getSvgViewPoint(e.clientX, e.clientY);
-    const strikerView = toView(strikerPos.x, strikerPos.y);
-    const dist = Math.hypot(viewPt.x - strikerView.x, viewPt.y - strikerView.y);
+    const sPos = strikerPosRef.current;
+    const sv = toView(sPos.x, sPos.y);
+    const dist = Math.hypot(viewPt.x - sv.x, viewPt.y - sv.y);
 
     if (dist <= 85) {
       e.currentTarget.setPointerCapture(e.pointerId);
-      setAimState({ angleRad: 0, powerPct: 0, dragging: true });
+      aimDraftRef.current = { angleRad: 0, powerPct: 0, dragging: true };
+      syncAimOverlayDom(sv.x, sv.y, 0, 0, true);
     }
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!aimState.dragging || !isMyTurn || isAnimating) return;
+    if (!aimDraftRef.current.dragging || !isMyTurn || isAnimating) return;
     const viewPt = getSvgViewPoint(e.clientX, e.clientY);
-    const strikerView = toView(strikerPos.x, strikerPos.y);
+    const sPos = strikerPosRef.current;
+    const sv = toView(sPos.x, sPos.y);
 
-    const dx = strikerView.x - viewPt.x;
-    const dy = strikerView.y - viewPt.y;
+    const dx = sv.x - viewPt.x;
+    const dy = sv.y - viewPt.y;
     const pullDist = Math.hypot(dx, dy);
 
     if (pullDist < CANCEL_PULL_DIST) {
       // Pressure released back onto the striker -> cancel aim without moving/shooting
-      setAimState((prev) => ({ ...prev, powerPct: 0, dragging: true }));
+      aimDraftRef.current.powerPct = 0;
+      syncAimOverlayDom(sv.x, sv.y, aimDraftRef.current.angleRad, 0, true);
       queueLiveTurnBroadcast({
-        strikerX: strikerPos.x,
+        strikerX: sPos.x,
         physAngleRad: 0,
         aimPowerPct: 0,
         isAiming: false,
@@ -781,12 +930,13 @@ export function CarromBoardCanvas({
         (pullDist - CANCEL_PULL_DIST) / (MAX_PULL_DIST - CANCEL_PULL_DIST)
       );
       const powerPct = Math.max(8, Math.round(pullFrac * 100));
-      setAimState({ angleRad, powerPct, dragging: true });
+      aimDraftRef.current = { angleRad, powerPct, dragging: true };
+      syncAimOverlayDom(sv.x, sv.y, angleRad, powerPct, true);
       const physAngleRad = flipForGuest
         ? normalizeAngle(angleRad + Math.PI)
         : angleRad;
       queueLiveTurnBroadcast({
-        strikerX: strikerPos.x,
+        strikerX: sPos.x,
         physAngleRad,
         aimPowerPct: powerPct,
         isAiming: true,
@@ -795,17 +945,19 @@ export function CarromBoardCanvas({
   };
 
   const handlePointerUp = () => {
-    if (!aimState.dragging) return;
-    const armedPower = aimState.powerPct;
-    const shotAngle = aimState.angleRad;
-    setAimState({ angleRad: 0, powerPct: 0, dragging: false });
+    if (!aimDraftRef.current.dragging) return;
+    const armedPower = aimDraftRef.current.powerPct;
+    const shotAngle = aimDraftRef.current.angleRad;
+    aimDraftRef.current = { angleRad: 0, powerPct: 0, dragging: false };
+    syncAimOverlayDom(0, 0, 0, 0, false);
 
+    const sPos = strikerPosRef.current;
     // If pull pressure was released back into the cancel ring, do not move or shoot;
     // the player can pull back again and release to shoot.
     if (armedPower < 8 || !isMyTurn || isAnimating) {
       queueLiveTurnBroadcast(
         {
-          strikerX: strikerPos.x,
+          strikerX: sPos.x,
           physAngleRad: 0,
           aimPowerPct: 0,
           isAiming: false,
@@ -818,14 +970,16 @@ export function CarromBoardCanvas({
     const powerFrac = Math.min(1, Math.max(0.08, armedPower / 100));
     const baselineY = myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
     const finalStrikerX = isStrikerPositionValid(
-      strikerPos.x,
+      sPos.x,
       baselineY,
       room.boardState
     )
-      ? strikerPos.x
-      : findNearestValidStrikerX(strikerPos.x, baselineY, room.boardState);
-    if (finalStrikerX !== strikerPos.x) {
-      setStrikerPos({ x: finalStrikerX, y: baselineY });
+      ? sPos.x
+      : findNearestValidStrikerX(sPos.x, baselineY, room.boardState);
+    if (finalStrikerX !== sPos.x) {
+      const nextPos = { x: finalStrikerX, y: baselineY };
+      strikerPosRef.current = nextPos;
+      setStrikerPos(nextPos);
     }
 
     const speed = 3.2 + Math.pow(powerFrac, 1.25) * 23.5;
@@ -862,10 +1016,12 @@ export function CarromBoardCanvas({
   };
 
   const handlePointerCancel = () => {
-    setAimState({ angleRad: 0, powerPct: 0, dragging: false });
+    aimDraftRef.current = { angleRad: 0, powerPct: 0, dragging: false };
+    syncAimOverlayDom(0, 0, 0, 0, false);
+    const sPos = strikerPosRef.current;
     queueLiveTurnBroadcast(
       {
-        strikerX: strikerPos.x,
+        strikerX: sPos.x,
         physAngleRad: 0,
         aimPowerPct: 0,
         isAiming: false,
@@ -900,7 +1056,7 @@ export function CarromBoardCanvas({
   const oppLeft = oppColor === 'white' ? whiteLeft : blackLeft;
   const mySideLabel =
     room.mode === 'freestyle'
-      ? `Freestyle · ${myColor === 'white' ? 'White Break' : 'Black'} · 120 pt target`
+      ? `Freestyle · ${myColor === 'white' ? 'White' : 'Black'} · 120 pt goal`
       : `${myColor === 'white' ? 'White' : 'Black'} pieces · ${myLeft} left`;
   const oppSideLabel =
     room.mode === 'freestyle'
@@ -908,18 +1064,16 @@ export function CarromBoardCanvas({
       : `${oppColor === 'white' ? 'White' : 'Black'} pieces · ${oppLeft} left`;
 
   const strikerView = toView(strikerPos.x, strikerPos.y);
-  const shownAim =
-    isMyTurn && !isAnimating && aimState.dragging
-      ? aimState
-      : !isMyTurn && !isAnimating && oppAimView.dragging
+  const shownOppAim =
+    !isMyTurn && !isAnimating && oppAimView.dragging
       ? oppAimView
       : { angleRad: 0, powerPct: 0, dragging: false };
 
-  const powerRingRadius = 46 + (shownAim.powerPct / 100) * 74;
-  const tailLen = 26 + (shownAim.powerPct / 100) * 60;
-  const trajLen = 140 + (shownAim.powerPct / 100) * 195;
-  const arrowDeg = (shownAim.angleRad * 180) / Math.PI;
-  const arrowScale = 0.78 + (shownAim.powerPct / 100) * 0.56;
+  const powerRingRadius = 46 + (shownOppAim.powerPct / 100) * 74;
+  const tailLen = 26 + (shownOppAim.powerPct / 100) * 60;
+  const trajLen = 140 + (shownOppAim.powerPct / 100) * 195;
+  const arrowDeg = (shownOppAim.angleRad * 180) / Math.PI;
+  const arrowScale = 0.78 + (shownOppAim.powerPct / 100) * 0.56;
   const secText = `0:${String(shotSeconds).padStart(2, '0')}`;
   const isTimeLow = room.status === 'playing' && !isAnimating && shotSeconds <= 5;
   const oppVoiceOn =
@@ -1060,11 +1214,11 @@ export function CarromBoardCanvas({
             </div>
           </div>
 
-          <div className="flex flex-col items-end shrink-0 leading-none">
-            <span className="font-headline text-[clamp(1.1rem,1rem+0.36vw,1.35rem)] text-light-on-surface dark:text-dark-on-surface tabular-nums">
+          <div className="shrink-0 flex flex-col items-center justify-center px-2.5 py-1 rounded-lg bg-light-secondary/10 dark:bg-dark-secondary/15 border border-light-secondary/25 dark:border-dark-secondary/25 leading-none min-w-[3.1rem]">
+            <span className="font-headline text-[clamp(1.15rem,1.02rem+0.38vw,1.42rem)] font-bold text-light-secondary dark:text-dark-secondary tabular-nums">
               {oppScore}
             </span>
-            <span className="font-label text-[clamp(0.68rem,0.64rem+0.16vw,0.78rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <span className="font-label text-[clamp(0.62rem,0.58rem+0.14vw,0.72rem)] uppercase tracking-wider text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
               pts
             </span>
           </div>
@@ -1125,7 +1279,7 @@ export function CarromBoardCanvas({
         )}
 
         <div
-          className="w-[min(97vw,54dvh,calc(100dvh-15.4rem))] sm:w-[min(95%,57dvh,calc(100dvh-15.6rem))] min-w-[210px] aspect-square rounded-xl p-[clamp(0.28rem,0.75vw,0.5rem)] shadow-md flex items-center justify-center transition-colors duration-state-change ease-state-change"
+          className="w-[min(97vw,55dvh,calc(100dvh-14.6rem))] sm:w-[min(95%,58dvh,calc(100dvh-14.8rem))] min-w-[210px] aspect-square rounded-xl p-[clamp(0.28rem,0.75vw,0.5rem)] shadow-md flex items-center justify-center transition-colors duration-state-change ease-state-change will-change-transform"
           style={{ backgroundColor: theme.frame }}
         >
           <div className="relative w-full h-full rounded-lg bg-board-wood shadow-inner overflow-hidden flex items-center justify-center">
@@ -1324,135 +1478,189 @@ export function CarromBoardCanvas({
                 <circle cx={BOARD_SIZE - FRAME_WIDTH - 57} cy={BASELINE_X_MAX} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
               </g>
 
-              {/* All Carrom Discs */}
+              {/* All Carrom Discs (kept mounted for zero-rerender 60/120fps DOM transform updates) */}
               <g>
-                {renderPieces
-                  .filter((p) => !p.pocketed)
-                  .map((p) => {
-                    const vp = toView(p.x, p.y);
-                    let fill = '';
-                    let stroke = '';
-                    let strokeWidth = 1.8;
-                    let r1Stroke = '';
-                    let r2Stroke = '';
+                {renderPieces.map((p) => {
+                  const vp = toView(p.x, p.y);
+                  let fill = '';
+                  let stroke = '';
+                  let strokeWidth = 1.8;
+                  let r1Stroke = '';
+                  let r2Stroke = '';
 
-                    if (discStyle === 'wood') {
-                      fill =
-                        p.type === 'queen'
-                          ? 'url(#disc-queen-wood)'
-                          : p.type === 'white'
-                          ? 'url(#disc-white-wood)'
-                          : 'url(#disc-black-wood)';
-                      stroke =
-                        p.type === 'queen'
-                          ? '#690D17'
-                          : p.type === 'white'
-                          ? '#B29B7E'
-                          : '#080A09';
-                      r1Stroke =
-                        p.type === 'queen'
-                          ? '#FF9AA4'
-                          : p.type === 'white'
-                          ? '#D6C3A8'
-                          : '#585D59';
-                      r2Stroke =
-                        p.type === 'queen'
-                          ? '#FFCCCC'
-                          : p.type === 'white'
-                          ? '#C7B295'
-                          : '#6F7570';
-                    } else if (discStyle === 'pearl') {
-                      fill =
-                        p.type === 'queen'
-                          ? '#D92638'
-                          : p.type === 'white'
-                          ? '#FFFFFF'
-                          : '#1E2421';
-                      stroke =
-                        p.type === 'queen'
-                          ? '#8A111E'
-                          : p.type === 'white'
-                          ? '#CBD5CE'
-                          : '#0B0E0C';
-                      strokeWidth = 2.1;
-                      r1Stroke =
-                        p.type === 'queen'
-                          ? '#FFD6DA'
-                          : p.type === 'white'
-                          ? '#E2EAE4'
-                          : '#4B5550';
-                      r2Stroke = r1Stroke;
-                    } else {
-                      fill =
-                        p.type === 'queen'
-                          ? '#C42B3B'
-                          : p.type === 'white'
-                          ? '#FAFDF8'
-                          : '#181D1A';
-                      stroke =
-                        p.type === 'queen'
-                          ? '#FFC72C'
-                          : p.type === 'white'
-                          ? '#005235'
-                          : '#A23E18';
-                      strokeWidth = 2.4;
-                      r1Stroke =
-                        p.type === 'queen'
-                          ? '#FFE082'
-                          : p.type === 'white'
-                          ? '#1A6B4A'
-                          : '#E46F45';
-                      r2Stroke =
-                        p.type === 'queen'
-                          ? '#FFFFFF'
-                          : p.type === 'white'
-                          ? '#8AD6AE'
-                          : '#FFB59C';
-                    }
+                  if (discStyle === 'wood') {
+                    fill =
+                      p.type === 'queen'
+                        ? 'url(#disc-queen-wood)'
+                        : p.type === 'white'
+                        ? 'url(#disc-white-wood)'
+                        : 'url(#disc-black-wood)';
+                    stroke =
+                      p.type === 'queen'
+                        ? '#690D17'
+                        : p.type === 'white'
+                        ? '#B29B7E'
+                        : '#080A09';
+                    r1Stroke =
+                      p.type === 'queen'
+                        ? '#FF9AA4'
+                        : p.type === 'white'
+                        ? '#D6C3A8'
+                        : '#585D59';
+                    r2Stroke =
+                      p.type === 'queen'
+                        ? '#FFCCCC'
+                        : p.type === 'white'
+                        ? '#C7B295'
+                        : '#6F7570';
+                  } else if (discStyle === 'pearl') {
+                    fill =
+                      p.type === 'queen'
+                        ? '#D92638'
+                        : p.type === 'white'
+                        ? '#FFFFFF'
+                        : '#1E2421';
+                    stroke =
+                      p.type === 'queen'
+                        ? '#8A111E'
+                        : p.type === 'white'
+                        ? '#CBD5CE'
+                        : '#0B0E0C';
+                    strokeWidth = 2.1;
+                    r1Stroke =
+                      p.type === 'queen'
+                        ? '#FFD6DA'
+                        : p.type === 'white'
+                        ? '#E2EAE4'
+                        : '#4B5550';
+                    r2Stroke = r1Stroke;
+                  } else {
+                    fill =
+                      p.type === 'queen'
+                        ? '#C42B3B'
+                        : p.type === 'white'
+                        ? '#FAFDF8'
+                        : '#181D1A';
+                    stroke =
+                      p.type === 'queen'
+                        ? '#FFC72C'
+                        : p.type === 'white'
+                        ? '#005235'
+                        : '#A23E18';
+                    strokeWidth = 2.4;
+                    r1Stroke =
+                      p.type === 'queen'
+                        ? '#FFE082'
+                        : p.type === 'white'
+                        ? '#1A6B4A'
+                        : '#E46F45';
+                    r2Stroke =
+                      p.type === 'queen'
+                        ? '#FFFFFF'
+                        : p.type === 'white'
+                        ? '#8AD6AE'
+                        : '#FFB59C';
+                  }
 
-                    return (
-                      <g key={p.id} transform={`translate(${vp.x}, ${vp.y})`}>
-                        <circle
-                          r={PIECE_RADIUS}
-                          fill={fill}
-                          stroke={stroke}
-                          strokeWidth={strokeWidth}
-                        />
-                        <circle
-                          r={PIECE_RADIUS * 0.66}
-                          fill="none"
-                          stroke={r1Stroke}
-                          strokeWidth="1.4"
-                          opacity="0.8"
-                        />
-                        <circle
-                          r={PIECE_RADIUS * 0.33}
-                          fill="none"
-                          stroke={r2Stroke}
-                          strokeWidth="1.2"
-                          opacity="0.7"
-                        />
-                      </g>
-                    );
-                  })}
+                  return (
+                    <g
+                      key={p.id}
+                      ref={(el) => {
+                        if (el) pieceNodeMapRef.current.set(p.id, el);
+                        else pieceNodeMapRef.current.delete(p.id);
+                      }}
+                      transform={`translate(${vp.x}, ${vp.y})`}
+                      style={{ display: p.pocketed ? 'none' : undefined }}
+                    >
+                      <circle
+                        r={PIECE_RADIUS}
+                        fill={fill}
+                        stroke={stroke}
+                        strokeWidth={strokeWidth}
+                      />
+                      <circle
+                        r={PIECE_RADIUS * 0.66}
+                        fill="none"
+                        stroke={r1Stroke}
+                        strokeWidth="1.4"
+                        opacity="0.8"
+                      />
+                      <circle
+                        r={PIECE_RADIUS * 0.33}
+                        fill="none"
+                        stroke={r2Stroke}
+                        strokeWidth="1.2"
+                        opacity="0.7"
+                      />
+                    </g>
+                  );
+                })}
               </g>
 
-              {/* Touch Force & Target Direction Overlay (Shown for Active Player OR Live Spectated Opponent) */}
-              {isMyTurn && !isAnimating && aimState.dragging && aimState.powerPct === 0 && (
+              {/* Local Player Direct-DOM Aiming Overlay (Zero React Re-renders During Drag) */}
+              <circle
+                ref={aimCancelRingRef}
+                cx={strikerView.x}
+                cy={strikerView.y}
+                r={CANCEL_PULL_DIST + 16}
+                fill="#A23E18"
+                fillOpacity="0.1"
+                stroke="#A23E18"
+                strokeWidth="2"
+                strokeDasharray="4 4"
+                style={{ display: 'none' }}
+              />
+
+              <g ref={aimActiveGroupRef} style={{ display: 'none' }}>
                 <circle
+                  ref={powerRingRef}
                   cx={strikerView.x}
                   cy={strikerView.y}
-                  r={CANCEL_PULL_DIST + 16}
-                  fill="#A23E18"
-                  fillOpacity="0.1"
-                  stroke="#A23E18"
-                  strokeWidth="2"
-                  strokeDasharray="4 4"
+                  r={46}
+                  fill={theme.ringFill}
+                  fillOpacity="0.12"
+                  stroke="#181D1A"
+                  strokeWidth="2.2"
+                  strokeDasharray="4 6"
                 />
-              )}
+                <line
+                  ref={tailLineRef}
+                  x1={strikerView.x}
+                  y1={strikerView.y}
+                  x2={strikerView.x}
+                  y2={strikerView.y}
+                  stroke="#181D1A"
+                  strokeWidth="3.5"
+                  strokeLinecap="round"
+                  strokeDasharray="2 9"
+                  opacity="0.55"
+                />
+                <line
+                  ref={trajLineRef}
+                  x1={strikerView.x}
+                  y1={strikerView.y}
+                  x2={strikerView.x}
+                  y2={strikerView.y}
+                  stroke="#FFFFFF"
+                  strokeWidth="3.5"
+                  strokeLinecap="round"
+                  strokeDasharray="2 12"
+                  opacity="0.92"
+                />
+                <g ref={forceArrowRef} transform={`translate(${strikerView.x}, ${strikerView.y})`}>
+                  <path
+                    d="M -5,-24 L -5,-78 L -12,-78 L 0,-98 L 12,-78 L 5,-78 L 5,-24 Z"
+                    fill="url(#force-arrow-grad)"
+                    stroke="#5C1900"
+                    strokeWidth="1.6"
+                    strokeLinejoin="round"
+                  />
+                </g>
+              </g>
 
-              {shownAim.dragging && shownAim.powerPct >= 8 && (
-                <g opacity={isMyTurn ? 1 : 0.88}>
+              {/* Live Spectated Opponent / Tara AI Aiming Overlay */}
+              {shownOppAim.dragging && shownOppAim.powerPct >= 8 && (
+                <g opacity={0.88}>
                   <circle
                     cx={strikerView.x}
                     cy={strikerView.y}
@@ -1466,8 +1674,8 @@ export function CarromBoardCanvas({
                   <line
                     x1={strikerView.x}
                     y1={strikerView.y}
-                    x2={strikerView.x - Math.sin(shownAim.angleRad) * tailLen}
-                    y2={strikerView.y + Math.cos(shownAim.angleRad) * tailLen}
+                    x2={strikerView.x - Math.sin(shownOppAim.angleRad) * tailLen}
+                    y2={strikerView.y + Math.cos(shownOppAim.angleRad) * tailLen}
                     stroke="#181D1A"
                     strokeWidth="3.5"
                     strokeLinecap="round"
@@ -1477,8 +1685,8 @@ export function CarromBoardCanvas({
                   <line
                     x1={strikerView.x}
                     y1={strikerView.y}
-                    x2={strikerView.x + Math.sin(shownAim.angleRad) * trajLen}
-                    y2={strikerView.y - Math.cos(shownAim.angleRad) * trajLen}
+                    x2={strikerView.x + Math.sin(shownOppAim.angleRad) * trajLen}
+                    y2={strikerView.y - Math.cos(shownOppAim.angleRad) * trajLen}
                     stroke="#FFFFFF"
                     strokeWidth="3.5"
                     strokeLinecap="round"
@@ -1503,6 +1711,7 @@ export function CarromBoardCanvas({
 
               {/* Interactive Touch Striker */}
               <g
+                ref={strikerGroupRef}
                 transform={`translate(${strikerView.x}, ${strikerView.y})`}
                 className={isMyTurn && !isAnimating ? 'cursor-grab active:cursor-grabbing' : ''}
               >
@@ -1547,44 +1756,45 @@ export function CarromBoardCanvas({
             aria-label="Position striker along baseline"
             className="w-full touch-pan-x accent-light-primary cursor-pointer disabled:opacity-50"
           />
-          <span className="font-mono text-[clamp(0.8rem,0.75rem+0.22vw,0.95rem)] text-light-primary dark:text-dark-primary tabular-nums w-14 text-right shrink-0 font-semibold">
-            {aimState.dragging && aimState.powerPct === 0
-              ? 'Cancel'
-              : `${Math.round(shownAim.powerPct)}%`}
+          <span
+            ref={powerReadoutRef}
+            className="font-mono text-[clamp(0.8rem,0.75rem+0.22vw,0.95rem)] text-light-primary dark:text-dark-primary tabular-nums w-14 text-right shrink-0 font-semibold"
+          >
+            {`${Math.round(shownOppAim.powerPct)}%`}
           </span>
         </div>
       </main>
 
-      {/* Bottom Commentary Screen + 10 Emoji Reactions + Player HUD */}
-      <footer className="flex flex-col gap-[clamp(0.2rem,0.55svh,0.35rem)] shrink-0">
-        {/* Larger Commentary Banner & Urgent Timer Chip */}
-        <div className="flex items-center justify-between gap-2 px-0.5">
-          <div className="flex-1 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container shadow-sm border border-light-outline-variant/25 dark:border-dark-outline-variant/25 min-w-0">
+      {/* Compact Commentary Banner + 10 Emoji Reactions + Player HUD */}
+      <footer className="flex flex-col gap-[clamp(0.16rem,0.45svh,0.3rem)] shrink-0">
+        {/* Compact Commentary Banner & Timer Chip */}
+        <div className="flex items-center justify-between gap-1.5 px-0.5">
+          <div className="flex-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container shadow-xs border border-light-outline-variant/25 dark:border-dark-outline-variant/25 min-w-0">
             <span
-              className="text-[clamp(1.15rem,1.02rem+0.45vw,1.45rem)] shrink-0 leading-none"
+              className="text-[clamp(0.95rem,0.88rem+0.28vw,1.12rem)] shrink-0 leading-none"
               aria-hidden="true"
             >
               {reactionToast.emoji}
             </span>
-            <span className="font-title text-[clamp(0.84rem,0.78rem+0.3vw,1.04rem)] font-semibold text-light-on-surface dark:text-dark-on-surface leading-snug line-clamp-2">
+            <span className="font-title text-[clamp(0.75rem,0.7rem+0.2vw,0.88rem)] font-semibold text-light-on-surface dark:text-dark-on-surface leading-tight truncate">
               {reactionToast.text}
             </span>
           </div>
 
           <div
-            className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-mono transition-colors ${
+            className={`shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg font-mono transition-colors ${
               isTimeLow
                 ? 'bg-light-error text-white shadow-sm animate-pulse'
                 : 'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary'
             }`}
           >
             <span
-              className="material-symbols-outlined !text-[clamp(0.95rem,0.88rem+0.24vw,1.1rem)]"
+              className="material-symbols-outlined !text-[clamp(0.88rem,0.82rem+0.2vw,1rem)]"
               aria-hidden="true"
             >
               {isTimeLow ? 'alarm' : 'timer'}
             </span>
-            <span className="text-[clamp(0.82rem,0.76rem+0.22vw,0.96rem)] font-bold tabular-nums">
+            <span className="text-[clamp(0.76rem,0.71rem+0.2vw,0.88rem)] font-bold tabular-nums">
               {secText}
             </span>
           </div>
@@ -1643,59 +1853,70 @@ export function CarromBoardCanvas({
                 )}
               </div>
               <span className="font-body text-[clamp(0.76rem,0.71rem+0.2vw,0.88rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                {mySideLabel} · {myScore} pts
+                {mySideLabel}
               </span>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (voiceState.status === 'mic-denied' && micActive) {
-                voiceState.retryMic();
-              } else {
-                onToggleMic();
+          <div className="flex items-center gap-[clamp(0.35rem,1.2vw,0.55rem)] shrink-0">
+            <div className="flex flex-col items-center justify-center px-2.5 py-1 rounded-lg bg-light-primary/10 dark:bg-dark-primary/15 border border-light-primary/25 dark:border-dark-primary/25 leading-none min-w-[3.1rem]">
+              <span className="font-headline text-[clamp(1.15rem,1.02rem+0.38vw,1.42rem)] font-bold text-light-primary dark:text-dark-primary tabular-nums">
+                {myScore}
+              </span>
+              <span className="font-label text-[clamp(0.62rem,0.58rem+0.14vw,0.72rem)] uppercase tracking-wider text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                pts
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (voiceState.status === 'mic-denied' && micActive) {
+                  voiceState.retryMic();
+                } else {
+                  onToggleMic();
+                }
+              }}
+              aria-label={
+                voiceState.status === 'mic-denied'
+                  ? 'Enable microphone'
+                  : micActive
+                  ? 'Mute microphone'
+                  : 'Unmute microphone'
               }
-            }}
-            aria-label={
-              voiceState.status === 'mic-denied'
-                ? 'Enable microphone'
-                : micActive
-                ? 'Mute microphone'
-                : 'Unmute microphone'
-            }
-            className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-[clamp(0.25rem,0.65svh,0.42rem)] rounded-full font-label text-[clamp(0.74rem,0.69rem+0.18vw,0.86rem)] shadow-sm active:scale-95 transition-transform duration-state-change ease-state-change ${
-              voiceState.status === 'mic-denied'
-                ? 'bg-warning text-white'
-                : micActive
-                ? 'bg-light-primary text-light-on-primary hover:bg-light-primary-container'
-                : 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container'
-            }`}
-          >
-            <span
-              className={`material-symbols-outlined !text-[clamp(0.88rem,0.8rem+0.22vw,1.08rem)] leading-none ${
-                voiceState.isLocalSpeaking ? 'animate-pulse' : ''
+              className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-[clamp(0.25rem,0.65svh,0.42rem)] rounded-full font-label text-[clamp(0.74rem,0.69rem+0.18vw,0.86rem)] shadow-sm active:scale-95 transition-transform duration-state-change ease-state-change ${
+                voiceState.status === 'mic-denied'
+                  ? 'bg-warning text-white'
+                  : micActive
+                  ? 'bg-light-primary text-light-on-primary hover:bg-light-primary-container'
+                  : 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container'
               }`}
-              aria-hidden="true"
             >
-              {voiceState.status === 'mic-denied'
-                ? 'mic_off'
-                : micActive
-                ? voiceState.isLocalSpeaking
-                  ? 'graphic_eq'
-                  : 'mic'
-                : 'mic_off'}
-            </span>
-            <span>
-              {voiceState.status === 'mic-denied'
-                ? 'Enable Mic'
-                : micActive
-                ? voiceState.isLocalSpeaking
-                  ? 'Speaking'
-                  : 'Mic On'
-                : 'Muted'}
-            </span>
-          </button>
+              <span
+                className={`material-symbols-outlined !text-[clamp(0.88rem,0.8rem+0.22vw,1.08rem)] leading-none ${
+                  voiceState.isLocalSpeaking ? 'animate-pulse' : ''
+                }`}
+                aria-hidden="true"
+              >
+                {voiceState.status === 'mic-denied'
+                  ? 'mic_off'
+                  : micActive
+                  ? voiceState.isLocalSpeaking
+                    ? 'graphic_eq'
+                    : 'mic'
+                  : 'mic_off'}
+              </span>
+              <span>
+                {voiceState.status === 'mic-denied'
+                  ? 'Enable Mic'
+                  : micActive
+                  ? voiceState.isLocalSpeaking
+                    ? 'Speaking'
+                    : 'Mic On'
+                  : 'Muted'}
+              </span>
+            </button>
+          </div>
         </div>
       </footer>
 
@@ -1752,7 +1973,7 @@ export function CarromBoardCanvas({
                     {myColor === 'white' ? 'White' : 'Black'}
                   </span>
                 </div>
-                {myColor === 'white' && (
+                {room.currentTurn === myRole && (
                   <span className="font-label text-[0.72rem] text-light-primary dark:text-dark-primary font-semibold">
                     Breaks First!
                   </span>
@@ -1793,9 +2014,9 @@ export function CarromBoardCanvas({
                     {oppColor === 'white' ? 'White' : 'Black'}
                   </span>
                 </div>
-                {oppColor === 'white' && (
+                {room.currentTurn === oppRole && (
                   <span className="font-label text-[0.72rem] text-light-secondary dark:text-dark-secondary font-semibold">
-                    Breaks First
+                    Breaks First!
                   </span>
                 )}
               </div>
@@ -1803,13 +2024,15 @@ export function CarromBoardCanvas({
 
             <p className="text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
               {room.mode === 'freestyle'
-                ? `Random draw complete! ${
-                    myColor === 'white' ? 'You' : oppName
-                  } break first · Score 120 pts to win.`
-                : `You have been randomly assigned ${
+                ? `Coin toss complete! ${
+                    room.currentTurn === myRole ? 'You break first!' : `${oppName} breaks first.`
+                  } · Score 120 pts to win.`
+                : `You have ${
                     myColor === 'white' ? 'White' : 'Black'
                   } discs. ${
-                    myColor === 'white' ? 'You break first!' : `${oppName} breaks first.`
+                    room.currentTurn === myRole
+                      ? 'You won the toss — break first!'
+                      : `${oppName} won the toss and breaks first.`
                   }`}
             </p>
 

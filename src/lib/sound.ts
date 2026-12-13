@@ -1,11 +1,20 @@
 class SoundEffects {
   private ctx: AudioContext | null = null;
+  private ambientNodes: {
+    gain: GainNode;
+    noiseSource: AudioBufferSourceNode;
+    padOsc1: OscillatorNode;
+    padOsc2: OscillatorNode;
+  } | null = null;
+  private ambientDesired = false;
+
   public enabled = true;
   public volume = 0.8;
   public hapticsEnabled = true;
+  public victoryFanfareEnabled = true;
 
-  private getContext(): AudioContext | null {
-    if (!this.enabled || this.volume <= 0.01 || typeof window === 'undefined') return null;
+  private ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
@@ -18,6 +27,136 @@ class SoundEffects {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  private getContext(): AudioContext | null {
+    if (!this.enabled || this.volume <= 0.01) return null;
+    return this.ensureContext();
+  }
+
+  public unlockAndSyncAmbient() {
+    if (this.ambientDesired && this.enabled && this.volume > 0.01) {
+      this.startAmbient();
+    }
+  }
+
+  public setAmbientEnabled(active: boolean) {
+    this.ambientDesired = active;
+    if (active && this.enabled && this.volume > 0.01) {
+      this.startAmbient();
+    } else {
+      this.stopAmbient();
+    }
+  }
+
+  public syncVolume() {
+    if (this.ambientNodes && this.ctx) {
+      if (!this.ambientDesired || !this.enabled || this.volume <= 0.01) {
+        this.stopAmbient();
+      } else {
+        this.ambientNodes.gain.gain.setTargetAtTime(
+          0.032 * this.volume,
+          this.ctx.currentTime,
+          0.12
+        );
+      }
+    } else if (this.ambientDesired && this.enabled && this.volume > 0.01) {
+      this.startAmbient();
+    }
+  }
+
+  private startAmbient() {
+    if (this.ambientNodes) {
+      this.syncVolume();
+      return;
+    }
+    const ctx = this.getContext();
+    if (!ctx) return;
+
+    try {
+      // Soft filtered brown-pink club room noise buffer (2s loop)
+      const bufferSize = ctx.sampleRate * 2;
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      let lastOut = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const white = Math.random() * 2 - 1;
+        lastOut = (lastOut + 0.025 * white) / 1.025;
+        data[i] = lastOut * 1.8;
+      }
+
+      const noiseSource = ctx.createBufferSource();
+      noiseSource.buffer = buffer;
+      noiseSource.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 340;
+
+      // Gentle warm club-table harmonic pad
+      const padOsc1 = ctx.createOscillator();
+      padOsc1.type = 'sine';
+      padOsc1.frequency.value = 110;
+
+      const padOsc2 = ctx.createOscillator();
+      padOsc2.type = 'sine';
+      padOsc2.frequency.value = 164.81;
+
+      const padGain = ctx.createGain();
+      padGain.gain.value = 0.06;
+
+      const masterGain = ctx.createGain();
+      const now = ctx.currentTime;
+      masterGain.gain.setValueAtTime(0.0001, now);
+      masterGain.gain.linearRampToValueAtTime(0.032 * this.volume, now + 0.6);
+
+      noiseSource.connect(filter);
+      filter.connect(masterGain);
+
+      padOsc1.connect(padGain);
+      padOsc2.connect(padGain);
+      padGain.connect(masterGain);
+
+      masterGain.connect(ctx.destination);
+
+      noiseSource.start(now);
+      padOsc1.start(now);
+      padOsc2.start(now);
+
+      this.ambientNodes = { gain: masterGain, noiseSource, padOsc1, padOsc2 };
+    } catch {
+      // Ignore Web Audio creation failures before gesture
+    }
+  }
+
+  private stopAmbient() {
+    const nodes = this.ambientNodes;
+    if (!nodes) return;
+    this.ambientNodes = null;
+    try {
+      const ctx = this.ctx;
+      if (ctx) {
+        const now = ctx.currentTime;
+        nodes.gain.gain.cancelScheduledValues(now);
+        nodes.gain.gain.setValueAtTime(nodes.gain.gain.value, now);
+        nodes.gain.gain.linearRampToValueAtTime(0.0001, now + 0.2);
+      }
+      window.setTimeout(() => {
+        try {
+          nodes.noiseSource.stop();
+          nodes.padOsc1.stop();
+          nodes.padOsc2.stop();
+          nodes.noiseSource.disconnect();
+          nodes.padOsc1.disconnect();
+          nodes.padOsc2.disconnect();
+          nodes.gain.disconnect();
+        } catch {
+          // already stopped
+        }
+      }, 240);
+    } catch {
+      // ignore cleanup errors
+    }
   }
 
   public vibrate(pattern: number | number[]) {
@@ -98,9 +237,9 @@ class SoundEffects {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(190, now);
-    osc.frequency.linearRampToValueAtTime(115, now + 0.22);
-    gain.gain.setValueAtTime(0.12 * this.volume, now);
+    osc.frequency.setValueAtTime(210, now);
+    osc.frequency.linearRampToValueAtTime(118, now + 0.22);
+    gain.gain.setValueAtTime(0.22 * this.volume, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
     osc.connect(gain);
     gain.connect(ctx.destination);
@@ -117,7 +256,7 @@ class SoundEffects {
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, now + i * 0.055);
-      gain.gain.setValueAtTime(0.09 * this.volume, now + i * 0.055);
+      gain.gain.setValueAtTime(0.11 * this.volume, now + i * 0.055);
       gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.055 + 0.24);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -128,7 +267,7 @@ class SoundEffects {
 
   public playTurnNotify(isMyTurn: boolean) {
     if (isMyTurn) {
-      this.vibrate(25);
+      this.vibrate(28);
     }
     const ctx = this.getContext();
     if (!ctx) return;
@@ -137,20 +276,20 @@ class SoundEffects {
     notes.forEach((freq, i) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + i * 0.06);
-      gain.gain.setValueAtTime(0.08 * this.volume, now + i * 0.06);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.06 + 0.14);
+      osc.type = isMyTurn ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.065);
+      gain.gain.setValueAtTime((isMyTurn ? 0.18 : 0.12) * this.volume, now + i * 0.065);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.065 + 0.16);
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(now + i * 0.06);
-      osc.stop(now + i * 0.06 + 0.15);
+      osc.start(now + i * 0.065);
+      osc.stop(now + i * 0.065 + 0.17);
     });
   }
 
   public playCountdownTick(urgent: boolean) {
     if (urgent) {
-      this.vibrate(15);
+      this.vibrate(20);
     }
     const ctx = this.getContext();
     if (!ctx) return;
@@ -158,17 +297,31 @@ class SoundEffects {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = urgent ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(urgent ? 920 : 680, now);
-    gain.gain.setValueAtTime((urgent ? 0.095 : 0.055) * this.volume, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    osc.frequency.setValueAtTime(urgent ? 980 : 720, now);
+    gain.gain.setValueAtTime((urgent ? 0.28 : 0.18) * this.volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + (urgent ? 0.11 : 0.09));
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.08);
+    osc.stop(now + (urgent ? 0.12 : 0.095));
+
+    if (urgent) {
+      const subOsc = ctx.createOscillator();
+      const subGain = ctx.createGain();
+      subOsc.type = 'sine';
+      subOsc.frequency.setValueAtTime(1320, now + 0.045);
+      subGain.gain.setValueAtTime(0.2 * this.volume, now + 0.045);
+      subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      subOsc.connect(subGain);
+      subGain.connect(ctx.destination);
+      subOsc.start(now + 0.045);
+      subOsc.stop(now + 0.145);
+    }
   }
 
   public playVictory() {
     this.vibrate([30, 40, 60]);
+    if (!this.victoryFanfareEnabled) return;
     const ctx = this.getContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -177,12 +330,12 @@ class SoundEffects {
       const gain = ctx.createGain();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, now + i * 0.09);
-      gain.gain.setValueAtTime(0.14 * this.volume, now + i * 0.09);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.09 + 0.35);
+      gain.gain.setValueAtTime(0.18 * this.volume, now + i * 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.09 + 0.38);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now + i * 0.09);
-      osc.stop(now + i * 0.09 + 0.36);
+      osc.stop(now + i * 0.09 + 0.39);
     });
   }
 }

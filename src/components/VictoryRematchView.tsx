@@ -84,6 +84,12 @@ export function VictoryRematchView({
     }, 3400);
   };
 
+  // Play victory fanfare once when a live match finishes (if enabled in Audio Settings)
+  useEffect(() => {
+    if (isHistoryPreview) return;
+    soundFX.playVictory();
+  }, [isHistoryPreview, room.roomCode, room.turnCount]);
+
   // Trigger burst & chime when a new remote cheer arrives
   useEffect(() => {
     if (cheers.length === 0) return;
@@ -367,7 +373,10 @@ export function VictoryRematchView({
                 </span>
               </div>
               <span className="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">
-                {room.hostScore}
+                {room.hostScore}{' '}
+                <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  pts
+                </span>
               </span>
               <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 {hostDetail}
@@ -389,7 +398,10 @@ export function VictoryRematchView({
                 </span>
               </div>
               <span className="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">
-                {room.guestScore}
+                {room.guestScore}{' '}
+                <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  pts
+                </span>
               </span>
               <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 {guestDetail}

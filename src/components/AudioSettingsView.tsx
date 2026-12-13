@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { soundFX } from '../lib/sound';
 import type { User } from 'firebase/auth';
 import type { AudioSettingsPrefs, PlayerPublicStats } from '../types/carrom';
 import { AvatarCropModal } from './AvatarCropModal';
@@ -283,6 +284,67 @@ export function AudioSettingsView({
               aria-label="Sound effects volume"
               className="w-full accent-light-primary cursor-pointer"
             />
+          </div>
+
+          <div className="flex items-center justify-between gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant/40 dark:border-dark-outline-variant/40">
+            <div className="flex flex-col">
+              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                Background ambient sounds
+              </span>
+              <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Subtle club room &amp; table ambience
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={prefs.ambientSoundsEnabled}
+              aria-label="Background ambient sounds"
+              onClick={() => {
+                const next = !prefs.ambientSoundsEnabled;
+                onChangePrefs({ ...prefs, ambientSoundsEnabled: next });
+                soundFX.setAmbientEnabled(next && prefs.sfxVolume > 0);
+              }}
+              className={`w-12 h-7 rounded-full p-1 flex items-center transition-colors ${
+                prefs.ambientSoundsEnabled
+                  ? 'bg-light-primary justify-end'
+                  : 'bg-light-outline justify-start'
+              }`}
+            >
+              <span className="w-5 h-5 rounded-full bg-light-on-primary shadow-sm" />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant/40 dark:border-dark-outline-variant/40">
+            <div className="flex flex-col">
+              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                Victory fanfares
+              </span>
+              <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Celebration chime when a match ends
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={prefs.victoryFanfareEnabled}
+              aria-label="Victory fanfares"
+              onClick={() => {
+                const next = !prefs.victoryFanfareEnabled;
+                soundFX.victoryFanfareEnabled = next;
+                onChangePrefs({ ...prefs, victoryFanfareEnabled: next });
+                if (next) {
+                  soundFX.playVictory();
+                }
+              }}
+              className={`w-12 h-7 rounded-full p-1 flex items-center transition-colors ${
+                prefs.victoryFanfareEnabled
+                  ? 'bg-light-primary justify-end'
+                  : 'bg-light-outline justify-start'
+              }`}
+            >
+              <span className="w-5 h-5 rounded-full bg-light-on-primary shadow-sm" />
+            </button>
           </div>
 
           <div className="flex items-center justify-between gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant/40 dark:border-dark-outline-variant/40">

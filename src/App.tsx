@@ -73,6 +73,8 @@ const DEFAULT_AUDIO_PREFS: AudioSettingsPrefs = {
   noiseCancellation: true,
   sfxVolume: 85,
   hapticsEnabled: true,
+  ambientSoundsEnabled: true,
+  victoryFanfareEnabled: true,
 };
 
 function loadInitialAudioPrefs(): AudioSettingsPrefs {
@@ -88,6 +90,10 @@ function loadInitialAudioPrefs(): AudioSettingsPrefs {
           ? Math.max(0, Math.min(100, parsed.sfxVolume))
           : DEFAULT_AUDIO_PREFS.sfxVolume,
       hapticsEnabled: parsed.hapticsEnabled ?? DEFAULT_AUDIO_PREFS.hapticsEnabled,
+      ambientSoundsEnabled:
+        parsed.ambientSoundsEnabled ?? DEFAULT_AUDIO_PREFS.ambientSoundsEnabled,
+      victoryFanfareEnabled:
+        parsed.victoryFanfareEnabled ?? DEFAULT_AUDIO_PREFS.victoryFanfareEnabled,
     };
   } catch {
     return DEFAULT_AUDIO_PREFS;
@@ -194,17 +200,40 @@ function BoardRoomApp() {
     }
   }, [darkMode]);
 
+  const shouldPlayAmbient = Boolean(
+    user &&
+      !historyPreviewRoom &&
+      audioPrefs.ambientSoundsEnabled &&
+      audioPrefs.sfxVolume > 0 &&
+      (activeRoom?.status === 'playing' || subScreen === 'settings')
+  );
+
   // Sync audio & haptic preferences to soundFX (never muted by mic toggle)
   useEffect(() => {
     soundFX.volume = audioPrefs.sfxVolume / 100;
     soundFX.hapticsEnabled = audioPrefs.hapticsEnabled;
+    soundFX.victoryFanfareEnabled = audioPrefs.victoryFanfareEnabled;
     soundFX.enabled = audioPrefs.sfxVolume > 0;
+    soundFX.syncVolume();
     try {
       localStorage.setItem('boardroom_audio_prefs', JSON.stringify(audioPrefs));
     } catch {
       // ignore storage quota errors
     }
   }, [audioPrefs]);
+
+  // Manage background ambient club room sound when playing or previewing audio settings
+  useEffect(() => {
+    soundFX.setAmbientEnabled(shouldPlayAmbient);
+    if (!shouldPlayAmbient) return;
+    const unlock = () => {
+      soundFX.unlockAndSyncAmbient();
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true, once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+    };
+  }, [shouldPlayAmbient]);
 
   // Reset mic & speaker state when switching rooms
   useEffect(() => {

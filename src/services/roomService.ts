@@ -43,6 +43,36 @@ function sanitizePhoto(url: string | null | undefined): string {
   return (url || '').trim().slice(0, 32768);
 }
 
+const LAST_COLOR_KEY_PREFIX = 'carrom_last_color_';
+
+export function saveLastAssignedColor(uid: string, color: PlayerColor) {
+  if (!uid) return;
+  try {
+    localStorage.setItem(`${LAST_COLOR_KEY_PREFIX}${uid}`, color);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function pickNextHostColorForNewGame(uid: string): PlayerColor {
+  let prev: string | null = null;
+  try {
+    prev = localStorage.getItem(`${LAST_COLOR_KEY_PREFIX}${uid}`);
+  } catch {
+    prev = null;
+  }
+  const next: PlayerColor =
+    prev === 'white'
+      ? 'black'
+      : prev === 'black'
+      ? 'white'
+      : Math.random() < 0.5
+      ? 'white'
+      : 'black';
+  saveLastAssignedColor(uid, next);
+  return next;
+}
+
 export function generateFriendCode(uid: string): string {
   let hash = 0;
   for (let i = 0; i < uid.length; i++) {
@@ -284,8 +314,8 @@ export async function createRoom(params: {
 
   const hostName = sanitizeName(user.displayName, 'Vikram');
   const hostPhoto = sanitizePhoto(photoURL || user.photoURL);
-  const hostColor: PlayerColor = Math.random() < 0.5 ? 'white' : 'black';
-  const openingTurn: PlayerRole = hostColor === 'white' ? 'host' : 'guest';
+  const hostColor: PlayerColor = pickNextHostColorForNewGame(user.uid);
+  const openingTurn: PlayerRole = Math.random() < 0.5 ? 'host' : 'guest';
   const initialBoard = createInitialBoard(mode);
   const status =
     opponentType === 'bot' && startImmediately
@@ -320,9 +350,9 @@ export async function createRoom(params: {
     winReason: '',
     lastShotSummary:
       opponentType === 'bot'
-        ? hostColor === 'white'
-          ? 'You got White — break shot ready!'
-          : 'Tara got White — Tara breaks first!'
+        ? openingTurn === 'host'
+          ? 'You won the toss — break shot ready!'
+          : 'Tara won the toss — Tara breaks first!'
         : 'Waiting for opponent to join room',
     turnCount: 0,
     voiceLive: true,
@@ -385,14 +415,25 @@ export async function updateRoomSetup(
   if (updates.status) {
     patch.status = updates.status;
     if (updates.status === 'playing') {
-      const nextHostColor: PlayerColor = Math.random() < 0.5 ? 'white' : 'black';
-      const openingTurn: PlayerRole = nextHostColor === 'white' ? 'host' : 'guest';
-      patch.hostColor = nextHostColor;
-      patch.currentTurn = openingTurn;
-      patch.lastShotSummary =
-        nextHostColor === 'white'
-          ? 'Host assigned White — break shot ready!'
-          : 'Challenger assigned White — break shot ready!';
+      try {
+        const currentSnap = await getDoc(ref);
+        const existingRoom = currentSnap.exists()
+          ? (currentSnap.data() as Partial<RoomDocument>)
+          : undefined;
+        const resolvedHostColor: PlayerColor =
+          existingRoom?.hostColor ||
+          pickNextHostColorForNewGame(existingRoom?.hostUid || '');
+        const openingTurn: PlayerRole = Math.random() < 0.5 ? 'host' : 'guest';
+        const breakerName =
+          openingTurn === 'host'
+            ? existingRoom?.hostName || 'Host'
+            : existingRoom?.guestName || 'Challenger';
+        patch.hostColor = resolvedHostColor;
+        patch.currentTurn = openingTurn;
+        patch.lastShotSummary = `${breakerName} won the toss & breaks first!`;
+      } catch {
+        // fallback if room read fails
+      }
     }
   }
 
@@ -582,9 +623,10 @@ export async function voteOrResetRematch(params: {
 
   try {
     if (otherReady) {
-      const nextHostColor: PlayerColor = Math.random() < 0.5 ? 'white' : 'black';
-      const openingTurn: PlayerRole = nextHostColor === 'white' ? 'host' : 'guest';
-      const breakerName = nextHostColor === 'white' ? room.hostName : room.guestName;
+      const prevHostColor: PlayerColor = room.hostColor || 'white';
+      const nextHostColor: PlayerColor = prevHostColor === 'white' ? 'black' : 'white';
+      const openingTurn: PlayerRole = Math.random() < 0.5 ? 'host' : 'guest';
+      const breakerName = openingTurn === 'host' ? room.hostName : room.guestName;
       await updateDoc(ref, {
         status: 'playing',
         hostColor: nextHostColor,
@@ -596,7 +638,7 @@ export async function voteOrResetRematch(params: {
         queenStatus: 'on_board',
         winnerRole: '',
         winReason: '',
-        lastShotSummary: `Rematch! ${breakerName} has White and breaks first`,
+        lastShotSummary: `Rematch! ${breakerName} won the toss and breaks first`,
         turnCount: 0,
         rematchHostReady: false,
         rematchGuestReady: false,

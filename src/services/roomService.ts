@@ -73,6 +73,174 @@ export function pickNextHostColorForNewGame(uid: string): PlayerColor {
   return next;
 }
 
+const LOCAL_2P_PREFS_KEY = 'carrom_local_2p_prefs';
+const LOCAL_2P_HISTORY_KEY = 'carrom_local_2p_history';
+
+export interface Local2PPrefs {
+  hostName: string;
+  guestName: string;
+  boardStyle: BoardStyle;
+  discStyle: DiscStyle;
+}
+
+export function loadLocal2PPrefs(defaultHostName?: string | null): Local2PPrefs {
+  const fallbackHost = sanitizeName(defaultHostName, 'Player 1');
+  try {
+    const raw = localStorage.getItem(LOCAL_2P_PREFS_KEY);
+    if (!raw) {
+      return {
+        hostName: fallbackHost,
+        guestName: 'Player 2',
+        boardStyle: 'classic',
+        discStyle: 'wood',
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<Local2PPrefs>;
+    return {
+      hostName: sanitizeName(parsed.hostName || fallbackHost, 'Player 1'),
+      guestName: sanitizeName(parsed.guestName, 'Player 2'),
+      boardStyle:
+        parsed.boardStyle === 'emerald' || parsed.boardStyle === 'royal'
+          ? parsed.boardStyle
+          : 'classic',
+      discStyle:
+        parsed.discStyle === 'pearl' || parsed.discStyle === 'tourney'
+          ? parsed.discStyle
+          : 'wood',
+    };
+  } catch {
+    return {
+      hostName: fallbackHost,
+      guestName: 'Player 2',
+      boardStyle: 'classic',
+      discStyle: 'wood',
+    };
+  }
+}
+
+export function saveLocal2PPrefs(prefs: Partial<Local2PPrefs>) {
+  try {
+    const curr = loadLocal2PPrefs();
+    const merged: Local2PPrefs = {
+      hostName: sanitizeName(prefs.hostName ?? curr.hostName, 'Player 1'),
+      guestName: sanitizeName(prefs.guestName ?? curr.guestName, 'Player 2'),
+      boardStyle: prefs.boardStyle ?? curr.boardStyle,
+      discStyle: prefs.discStyle ?? curr.discStyle,
+    };
+    localStorage.setItem(LOCAL_2P_PREFS_KEY, JSON.stringify(merged));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadLocalMatchHistory(): MatchRecord[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_2P_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as MatchRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalMatchRecord(params: {
+  room: RoomDocument;
+  resolution: TurnResolution;
+  finishType?: 'normal' | 'forfeit';
+}): MatchRecord[] {
+  const { room, resolution, finishType = 'normal' } = params;
+  if (resolution.status !== 'finished' || !resolution.winnerRole) {
+    return loadLocalMatchHistory();
+  }
+  const winnerRole = resolution.winnerRole;
+  const loserRole: PlayerRole = winnerRole === 'host' ? 'guest' : 'host';
+  const entry: MatchRecord = {
+    id: `local_${Date.now()}`,
+    roomCode: room.roomCode,
+    mode: room.mode,
+    opponentType: 'local',
+    hostUid: room.hostUid,
+    hostName: sanitizeName(room.hostName, 'Player 1'),
+    hostPhoto: sanitizePhoto(room.hostPhoto),
+    guestUid: room.guestUid || 'LOCAL_P2',
+    guestName: sanitizeName(room.guestName, 'Player 2'),
+    guestPhoto: sanitizePhoto(room.guestPhoto),
+    hostScore: Math.round(resolution.hostScore),
+    guestScore: Math.round(resolution.guestScore),
+    hostPocketed: Math.round(resolution.hostPocketed),
+    guestPocketed: Math.round(resolution.guestPocketed),
+    queenStatus: resolution.nextQueenStatus,
+    winnerRole,
+    winnerName: sanitizeName(
+      winnerRole === 'host' ? room.hostName : room.guestName,
+      'Player'
+    ),
+    loserRole,
+    loserName: sanitizeName(
+      loserRole === 'host' ? room.hostName : room.guestName,
+      'Player'
+    ),
+    finishType,
+    winReason: resolution.winReason.slice(0, 140),
+    recordedBy: room.hostUid || 'LOCAL_P1',
+    createdAt: { seconds: Math.floor(Date.now() / 1000) },
+  };
+  const next = [entry, ...loadLocalMatchHistory()].slice(0, 20);
+  try {
+    localStorage.setItem(LOCAL_2P_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+export function createLocalOfflineRoom(params: {
+  user?: User | null;
+  photoURL?: string;
+  mode: GameMode;
+  startImmediately?: boolean;
+}): RoomDocument {
+  const { user, photoURL, mode, startImmediately = false } = params;
+  const prefs = loadLocal2PPrefs(user?.displayName);
+  const hostUid = user?.uid || 'LOCAL_P1';
+  const hostColor: PlayerColor = pickNextHostColorForNewGame(hostUid);
+  const openingTurn: PlayerRole = Math.random() < 0.5 ? 'host' : 'guest';
+  const breakerName = openingTurn === 'host' ? prefs.hostName : prefs.guestName;
+
+  return {
+    roomCode: 'LOCAL-2P',
+    mode,
+    boardStyle: prefs.boardStyle,
+    discStyle: prefs.discStyle,
+    isPrivate: true,
+    styleFinalized: true,
+    opponentType: 'local',
+    status: startImmediately ? 'playing' : 'setup',
+    hostUid,
+    hostName: prefs.hostName,
+    hostPhoto: sanitizePhoto(photoURL || user?.photoURL),
+    guestUid: 'LOCAL_P2',
+    guestName: prefs.guestName,
+    guestPhoto: '',
+    hostColor,
+    currentTurn: openingTurn,
+    hostScore: 0,
+    guestScore: 0,
+    hostPocketed: 0,
+    guestPocketed: 0,
+    queenStatus: 'on_board',
+    winnerRole: '',
+    winReason: '',
+    lastShotSummary: `${breakerName} won the toss & breaks first!`,
+    turnCount: 0,
+    voiceLive: false,
+    rematchHostReady: false,
+    rematchGuestReady: false,
+    boardState: createInitialBoard(mode),
+  };
+}
+
 export function generateFriendCode(uid: string): string {
   let hash = 0;
   for (let i = 0; i < uid.length; i++) {

@@ -185,6 +185,21 @@ export function HomeLobbyView({
               <span>Join Code</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            disabled={creating}
+            onClick={() => handleCreateClick('local')}
+            className="w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-2.5 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/40 dark:border-dark-outline-variant/40 text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-variant dark:hover:bg-dark-surface-variant active:scale-[0.98] disabled:opacity-60 transition-all whitespace-nowrap"
+          >
+            <span
+              className="material-symbols-outlined text-title-md text-light-secondary dark:text-dark-secondary"
+              aria-hidden="true"
+            >
+              smartphone
+            </span>
+            <span>Offline 2P · Pass &amp; Play (Same Phone)</span>
+          </button>
         </section>
 
         {/* Game Modes Section */}

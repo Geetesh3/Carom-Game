@@ -11,7 +11,7 @@ export interface BoardPiece {
 export type GameMode = 'classic' | 'disc-pool' | 'freestyle';
 export type BoardStyle = 'classic' | 'emerald' | 'royal';
 export type DiscStyle = 'wood' | 'pearl' | 'tourney';
-export type OpponentType = 'pvp' | 'bot';
+export type OpponentType = 'pvp' | 'bot' | 'local';
 export type RoomStatus = 'setup' | 'waiting' | 'playing' | 'finished';
 export type PlayerRole = 'host' | 'guest';
 export type PlayerColor = 'white' | 'black';

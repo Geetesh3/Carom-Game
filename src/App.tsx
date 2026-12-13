@@ -15,7 +15,7 @@ import { PrivateRoomSetupView } from './components/PrivateRoomSetupView';
 import { RulesModal } from './components/RulesModal';
 import type { AppNavTab } from './components/StitchHeaderAndNav';
 import { VictoryRematchView } from './components/VictoryRematchView';
-import type { TurnResolution } from './engine/carromPhysics';
+import { createInitialBoard, type TurnResolution } from './engine/carromPhysics';
 import { useWebRTCVoice } from './hooks/useWebRTCVoice';
 import {
   auth,
@@ -30,6 +30,7 @@ import { soundFX } from './lib/sound';
 import {
   addFriendByCode,
   cancelWaitingRoom,
+  createLocalOfflineRoom,
   createRoom,
   ensureFriendAddedByUid,
   fetchLeaderboard,
@@ -38,9 +39,13 @@ import {
   fetchOpenWaitingRooms,
   forfeitRoomMatch,
   joinRoom,
+  loadLocalMatchHistory,
+  pickNextHostColorForNewGame,
   recordCompletedMatch,
   recordMyFinishedRoomStats,
   respondToInvite,
+  saveLocal2PPrefs,
+  saveLocalMatchRecord,
   sendGameInvite,
   sendRoomCheer,
   submitShotResult,
@@ -134,6 +139,9 @@ function BoardRoomApp() {
 
   const [openRooms, setOpenRooms] = useState<RoomDocument[]>([]);
   const [recentMatches, setRecentMatches] = useState<MatchRecord[]>([]);
+  const [localMatches, setLocalMatches] = useState<MatchRecord[]>(() =>
+    loadLocalMatchHistory()
+  );
   const [clubPlayers, setClubPlayers] = useState<PlayerPublicStats[]>([]);
   const [friends, setFriends] = useState<FriendEntry[]>([]);
   const [incomingInvites, setIncomingInvites] = useState<GameInvite[]>([]);
@@ -201,7 +209,7 @@ function BoardRoomApp() {
   }, [darkMode]);
 
   const shouldPlayAmbient = Boolean(
-    user &&
+    (user || activeRoom?.opponentType === 'local') &&
       !historyPreviewRoom &&
       audioPrefs.ambientSoundsEnabled &&
       audioPrefs.sfxVolume > 0 &&
@@ -249,6 +257,7 @@ function BoardRoomApp() {
     user &&
       !historyPreviewRoom &&
       activeRoom &&
+      activeRoom.opponentType !== 'local' &&
       (activeRoom.status === 'playing' ||
         activeRoom.status === 'finished' ||
         (activeRoom.opponentType === 'pvp' && Boolean(activeRoom.guestUid)))
@@ -562,10 +571,10 @@ function BoardRoomApp() {
     }
   }, [authReady, user, myStats, selectedMode, showToast]);
 
-  // Live Room Listener
+  // Live Room Listener (preserves local same-phone rooms)
   useEffect(() => {
     if (!authReady || !user || !activeRoomCode) {
-      setActiveRoom(null);
+      setActiveRoom((curr) => (curr?.opponentType === 'local' ? curr : null));
       return;
     }
 
@@ -669,10 +678,40 @@ function BoardRoomApp() {
     await signOutUser();
   };
 
+  const handlePlayOffline2P = useCallback(() => {
+    setActionError('');
+    setHistoryPreviewRoom(null);
+    setSubScreen('none');
+    setActiveRoomCode(null);
+    setCheers([]);
+    setActiveRoom(
+      createLocalOfflineRoom({
+        user,
+        photoURL: myStats?.photoURL || user?.photoURL || undefined,
+        mode: selectedMode,
+      })
+    );
+  }, [myStats?.photoURL, selectedMode, user]);
+
   const handleCreateRoom = async (
     opponentType: OpponentType,
     overrideMode?: GameMode
   ): Promise<RoomDocument | undefined> => {
+    if (opponentType === 'local') {
+      const localRoom = createLocalOfflineRoom({
+        user,
+        photoURL: myStats?.photoURL || user?.photoURL || undefined,
+        mode: overrideMode ?? selectedMode,
+      });
+      setActionError('');
+      setHistoryPreviewRoom(null);
+      setSubScreen('none');
+      setActiveRoomCode(null);
+      setCheers([]);
+      setActiveRoom(localRoom);
+      return localRoom;
+    }
+
     if (!user) return undefined;
     setActionError('');
     try {
@@ -748,10 +787,61 @@ function BoardRoomApp() {
     isPrivate?: boolean;
     styleFinalized?: boolean;
     opponentType?: OpponentType;
+    hostName?: string;
+    guestName?: string;
     status?: 'setup' | 'waiting' | 'playing';
   }) => {
     if (!activeRoom) return;
     setActionError('');
+
+    if (activeRoom.opponentType === 'local') {
+      saveLocal2PPrefs({
+        hostName: updates.hostName,
+        guestName: updates.guestName,
+        boardStyle: updates.boardStyle,
+        discStyle: updates.discStyle,
+      });
+      setActiveRoom((prev) => {
+        if (!prev || prev.opponentType !== 'local') return prev;
+        const nextMode = updates.mode ?? prev.mode;
+        const nextHostName = (updates.hostName ?? prev.hostName).trim() || 'Player 1';
+        const nextGuestName = (updates.guestName ?? prev.guestName).trim() || 'Player 2';
+        const nextStatus = updates.status ?? prev.status;
+
+        let nextHostColor = prev.hostColor || pickNextHostColorForNewGame(prev.hostUid);
+        let nextCurrentTurn = prev.currentTurn;
+        let nextSummary = prev.lastShotSummary;
+        let nextBoard = updates.mode ? createInitialBoard(nextMode) : prev.boardState;
+        let nextTurnCount = prev.turnCount;
+
+        if (updates.status === 'playing') {
+          nextHostColor = prev.hostColor || pickNextHostColorForNewGame(prev.hostUid);
+          nextCurrentTurn = Math.random() < 0.5 ? 'host' : 'guest';
+          const breakerName =
+            nextCurrentTurn === 'host' ? nextHostName : nextGuestName;
+          nextSummary = `${breakerName} won the toss & breaks first!`;
+          nextBoard = createInitialBoard(nextMode);
+          nextTurnCount = 0;
+        }
+
+        return {
+          ...prev,
+          mode: nextMode,
+          boardStyle: updates.boardStyle ?? prev.boardStyle,
+          discStyle: updates.discStyle ?? prev.discStyle,
+          hostName: nextHostName,
+          guestName: nextGuestName,
+          status: nextStatus,
+          hostColor: nextHostColor,
+          currentTurn: nextCurrentTurn,
+          lastShotSummary: nextSummary,
+          boardState: nextBoard,
+          turnCount: nextTurnCount,
+        };
+      });
+      return;
+    }
+
     try {
       await updateRoomSetup(activeRoom.roomCode, updates);
     } catch (err) {
@@ -919,8 +1009,39 @@ function BoardRoomApp() {
 
   const handleCommitShot = useCallback(
     async (resolution: TurnResolution) => {
-      if (!activeRoom || !user) return;
+      if (!activeRoom) return;
       const nextTurnCount = Math.min(500, activeRoom.turnCount + 1);
+
+      if (activeRoom.opponentType === 'local') {
+        const nextRoom: RoomDocument = {
+          ...activeRoom,
+          boardState: resolution.nextBoard,
+          currentTurn: resolution.nextTurn,
+          hostScore: Math.round(resolution.hostScore),
+          guestScore: Math.round(resolution.guestScore),
+          hostPocketed: Math.round(resolution.hostPocketed),
+          guestPocketed: Math.round(resolution.guestPocketed),
+          queenStatus: resolution.nextQueenStatus,
+          status: resolution.status,
+          winnerRole: resolution.winnerRole,
+          winReason: resolution.winReason.slice(0, 140),
+          lastShotSummary: resolution.summary.slice(0, 140),
+          turnCount: nextTurnCount,
+        };
+        setActiveRoom(nextRoom);
+        if (resolution.status === 'finished') {
+          setLocalMatches(
+            saveLocalMatchRecord({
+              room: nextRoom,
+              resolution,
+              finishType: 'normal',
+            })
+          );
+        }
+        return;
+      }
+
+      if (!user) return;
       const key = `${activeRoom.roomCode}_${nextTurnCount}`;
       const isFinishing = resolution.status === 'finished';
 
@@ -959,7 +1080,7 @@ function BoardRoomApp() {
       if (next && voiceState.status === 'mic-denied') {
         voiceState.retryMic();
       }
-      if (activeRoom) {
+      if (activeRoom && activeRoom.opponentType !== 'local') {
         toggleRoomVoice(activeRoom.roomCode, next).catch(() => {});
       }
       return next;
@@ -981,7 +1102,26 @@ function BoardRoomApp() {
 
   const handleSendCheer = useCallback(
     async (cheerType: CheerType, message: string) => {
-      if (!activeRoom || !user) return;
+      if (!activeRoom) return;
+      if (activeRoom.opponentType === 'local') {
+        const senderRole = activeRoom.currentTurn;
+        const senderName =
+          senderRole === 'host' ? activeRoom.hostName : activeRoom.guestName;
+        const targetName =
+          senderRole === 'host' ? activeRoom.guestName : activeRoom.hostName;
+        const localCheer: RoomCheer = {
+          id: `local_${Date.now()}`,
+          senderUid: senderRole === 'host' ? activeRoom.hostUid : activeRoom.guestUid,
+          senderName,
+          targetName,
+          cheerType,
+          message,
+        };
+        setCheers((prev) => [localCheer, ...prev].slice(0, 12));
+        return;
+      }
+
+      if (!user) return;
       const myRole: PlayerRole = activeRoom.hostUid === user.uid ? 'host' : 'guest';
       const senderName =
         myStats?.displayName ||
@@ -1001,7 +1141,36 @@ function BoardRoomApp() {
   );
 
   const handlePlayRematch = async () => {
-    if (!activeRoom || !user || rematchPending) return;
+    if (!activeRoom || rematchPending) return;
+    if (activeRoom.opponentType === 'local') {
+      const prevHostColor = activeRoom.hostColor || 'white';
+      const nextHostColor = prevHostColor === 'white' ? 'black' : 'white';
+      const openingTurn: PlayerRole = Math.random() < 0.5 ? 'host' : 'guest';
+      const breakerName =
+        openingTurn === 'host' ? activeRoom.hostName : activeRoom.guestName;
+      setCheers([]);
+      setActiveRoom({
+        ...activeRoom,
+        status: 'playing',
+        hostColor: nextHostColor,
+        currentTurn: openingTurn,
+        hostScore: 0,
+        guestScore: 0,
+        hostPocketed: 0,
+        guestPocketed: 0,
+        queenStatus: 'on_board',
+        winnerRole: '',
+        winReason: '',
+        lastShotSummary: `${breakerName} won the toss & breaks first! (Colors swapped)`,
+        turnCount: 0,
+        rematchHostReady: false,
+        rematchGuestReady: false,
+        boardState: createInitialBoard(activeRoom.mode),
+      });
+      return;
+    }
+
+    if (!user) return;
     const myRole: PlayerRole = activeRoom.hostUid === user.uid ? 'host' : 'guest';
     setRematchPending(true);
     try {
@@ -1026,6 +1195,12 @@ function BoardRoomApp() {
       handleBackToLobby();
       return;
     }
+    if (activeRoom.opponentType === 'local') {
+      setActiveRoom(null);
+      setSubScreen('none');
+      return;
+    }
+
     const isHost = user?.uid === activeRoom.hostUid;
     const shouldCleanup =
       isHost &&
@@ -1046,7 +1221,50 @@ function BoardRoomApp() {
   };
 
   const handleForfeitMatch = useCallback(async () => {
-    if (!activeRoom || !user) {
+    if (!activeRoom) {
+      handleBackToLobby();
+      return;
+    }
+    if (activeRoom.opponentType === 'local') {
+      if (activeRoom.turnCount > 0) {
+        const forfeiter = activeRoom.currentTurn;
+        const winnerRole: PlayerRole = forfeiter === 'host' ? 'guest' : 'host';
+        const forfeiterName =
+          forfeiter === 'host' ? activeRoom.hostName : activeRoom.guestName;
+        const winnerName =
+          winnerRole === 'host' ? activeRoom.hostName : activeRoom.guestName;
+        const winReason = `${forfeiterName} exited the match — ${winnerName} wins by default.`.slice(
+          0,
+          140
+        );
+        const resolution: TurnResolution = {
+          nextBoard: activeRoom.boardState,
+          nextTurn: winnerRole,
+          nextQueenStatus: activeRoom.queenStatus,
+          hostScore: activeRoom.hostScore,
+          guestScore: activeRoom.guestScore,
+          hostPocketed: activeRoom.hostPocketed,
+          guestPocketed: activeRoom.guestPocketed,
+          status: 'finished',
+          winnerRole,
+          winReason,
+          summary: winReason,
+          foul: false,
+          queenEvent: 'none',
+        };
+        setLocalMatches(
+          saveLocalMatchRecord({
+            room: activeRoom,
+            resolution,
+            finishType: 'forfeit',
+          })
+        );
+      }
+      handleBackToLobby();
+      return;
+    }
+
+    if (!user) {
       handleBackToLobby();
       return;
     }
@@ -1123,16 +1341,14 @@ function BoardRoomApp() {
     );
   }
 
+  const mergedMatches = [...recentMatches, ...localMatches].sort((a, b) => {
+    const at = (a.createdAt as { seconds?: number })?.seconds || 0;
+    const bt = (b.createdAt as { seconds?: number })?.seconds || 0;
+    return bt - at;
+  });
+
   let content: React.ReactNode;
-  if (!user) {
-    content = (
-      <LoginOnboardingView
-        actionError={actionError}
-        signingIn={signingIn}
-        onSignIn={handleSignIn}
-      />
-    );
-  } else if (historyPreviewRoom) {
+  if (historyPreviewRoom && user) {
     const myRole: PlayerRole = historyPreviewRoom.hostUid === user.uid ? 'host' : 'guest';
     content = (
       <VictoryRematchView
@@ -1147,8 +1363,15 @@ function BoardRoomApp() {
         onBackToLobby={handleBackToLobby}
       />
     );
-  } else if (activeRoom) {
-    const myRole: PlayerRole = activeRoom.hostUid === user.uid ? 'host' : 'guest';
+  } else if (activeRoom && (user || activeRoom.opponentType === 'local')) {
+    const myRole: PlayerRole =
+      activeRoom.opponentType === 'local'
+        ? 'host'
+        : user && activeRoom.hostUid === user.uid
+        ? 'host'
+        : 'guest';
+    const effectiveUid = user?.uid || activeRoom.hostUid || 'LOCAL_P1';
+
     if (activeRoom.status === 'finished') {
       content = (
         <VictoryRematchView
@@ -1168,7 +1391,7 @@ function BoardRoomApp() {
       content = (
         <CarromBoardCanvas
           room={activeRoom}
-          myUid={user.uid}
+          myUid={effectiveUid}
           myRole={myRole}
           cheers={cheers}
           micActive={micActive}
@@ -1197,6 +1420,15 @@ function BoardRoomApp() {
         />
       );
     }
+  } else if (!user) {
+    content = (
+      <LoginOnboardingView
+        actionError={actionError}
+        signingIn={signingIn}
+        onSignIn={handleSignIn}
+        onPlayOffline2P={handlePlayOffline2P}
+      />
+    );
   } else if (subScreen === 'join') {
     content = (
       <JoinRoomView
@@ -1245,7 +1477,7 @@ function BoardRoomApp() {
       <MatchHistoryView
         user={user}
         myStats={myStats}
-        recentMatches={recentMatches}
+        recentMatches={mergedMatches}
         onRematchFromHistory={async (opponentType, mode) => {
           await handleCreateRoom(opponentType, mode);
         }}
@@ -1281,7 +1513,9 @@ function BoardRoomApp() {
   }
 
   const isPlayingScreen = Boolean(
-    user && !historyPreviewRoom && activeRoom?.status === 'playing'
+    !historyPreviewRoom &&
+      activeRoom?.status === 'playing' &&
+      (user || activeRoom.opponentType === 'local')
   );
   const topInvite = user && !isPlayingScreen ? incomingInvites[0] : undefined;
 

@@ -30,6 +30,8 @@ interface PrivateRoomSetupViewProps {
     isPrivate?: boolean;
     styleFinalized?: boolean;
     opponentType?: OpponentType;
+    hostName?: string;
+    guestName?: string;
     status?: 'setup' | 'waiting' | 'playing';
   }) => Promise<void>;
   onToggleVoice: () => Promise<void>;
@@ -102,14 +104,26 @@ export function PrivateRoomSetupView({
   const [starting, setStarting] = useState(false);
   const [invitedFriendUids, setInvitedFriendUids] = useState<Record<string, boolean>>({});
   const [joinedAlertName, setJoinedAlertName] = useState('');
+  const [p1Name, setP1Name] = useState(room.hostName || 'Player 1');
+  const [p2Name, setP2Name] = useState(room.guestName || 'Player 2');
   const prevGuestUidRef = useRef<string>(room.guestUid);
 
-  const isHost = myRole === 'host';
-  const hasSecondPlayer = room.opponentType === 'bot' || Boolean(room.guestUid);
+  const isLocalMatch = room.opponentType === 'local';
+  const isHost = isLocalMatch || myRole === 'host';
+  const hasSecondPlayer =
+    isLocalMatch || room.opponentType === 'bot' || Boolean(room.guestUid);
   const boardStyle: BoardStyle = room.boardStyle || 'classic';
   const discStyle: DiscStyle = room.discStyle || 'wood';
   const boardCfg = BOARD_CONFIGS[boardStyle] || BOARD_CONFIGS.classic;
   const effectiveMicOn = micActive ?? room.voiceLive;
+
+  useEffect(() => {
+    setP1Name(room.hostName || 'Player 1');
+  }, [room.hostName]);
+
+  useEffect(() => {
+    setP2Name(room.guestName || 'Player 2');
+  }, [room.guestName]);
 
   useEffect(() => {
     const prev = prevGuestUidRef.current;
@@ -167,7 +181,13 @@ export function PrivateRoomSetupView({
     if (starting) return;
     setStarting(true);
     try {
-      if (!hasSecondPlayer && isHost) {
+      if (isLocalMatch) {
+        await onUpdateSetup({
+          hostName: p1Name.trim() || 'Player 1',
+          guestName: p2Name.trim() || 'Player 2',
+          status: 'playing',
+        });
+      } else if (!hasSecondPlayer && isHost) {
         // If starting solo without a friend joined yet, switch seamlessly to Tara AI
         await onUpdateSetup({ opponentType: 'bot', status: 'playing' });
       } else {
@@ -194,19 +214,75 @@ export function PrivateRoomSetupView({
         </button>
 
         <h1 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
-          Private Room
+          {isLocalMatch ? 'Pass & Play' : 'Private Room'}
         </h1>
 
         <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary font-label text-label-sm">
           <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-            {room.isPrivate ? 'lock' : 'public'}
+            {isLocalMatch ? 'phonelink_ring' : room.isPrivate ? 'lock' : 'public'}
           </span>
-          <span>{room.isPrivate ? 'Private' : 'Open'}</span>
+          <span>
+            {isLocalMatch ? 'Offline · Same Phone' : room.isPrivate ? 'Private' : 'Open'}
+          </span>
         </span>
       </header>
 
       <main className="flex-1 flex flex-col gap-gutter-lg">
-        {/* Room Code & Invite Card */}
+        {isLocalMatch ? (
+          /* Offline Same-Phone Player Names Card */
+          <section className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container p-gutter-md shadow-sm flex flex-col gap-gutter-md">
+            <div className="flex items-center justify-between gap-gutter-sm">
+              <div className="flex flex-col">
+                <h2 className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
+                  Players on This Phone
+                </h2>
+                <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  No internet needed — flip turns automatically or lock tabletop view
+                </span>
+              </div>
+              <span className="material-symbols-outlined text-title-lg text-light-primary dark:text-dark-primary shrink-0" aria-hidden="true">
+                wifi_off
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-sm text-light-primary dark:text-dark-primary">
+                  Player 1 Name
+                </span>
+                <input
+                  type="text"
+                  maxLength={24}
+                  value={p1Name}
+                  onChange={(e) => setP1Name(e.target.value)}
+                  onBlur={() =>
+                    onUpdateSetup({ hostName: p1Name.trim() || 'Player 1' })
+                  }
+                  placeholder="Player 1"
+                  className="w-full px-3 py-2 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/40 dark:border-dark-outline-variant/40 font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-sm text-light-secondary dark:text-dark-secondary">
+                  Player 2 Name
+                </span>
+                <input
+                  type="text"
+                  maxLength={24}
+                  value={p2Name}
+                  onChange={(e) => setP2Name(e.target.value)}
+                  onBlur={() =>
+                    onUpdateSetup({ guestName: p2Name.trim() || 'Player 2' })
+                  }
+                  placeholder="Player 2"
+                  className="w-full px-3 py-2 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant/40 dark:border-dark-outline-variant/40 font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-secondary"
+                />
+              </label>
+            </div>
+          </section>
+        ) : (
+        /* Room Code & Invite Card */
         <section className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container p-gutter-md shadow-sm flex flex-col gap-gutter-md">
           <div className="flex items-center justify-between">
             <div className="flex flex-col gap-gutter-xs">
@@ -314,7 +390,8 @@ export function PrivateRoomSetupView({
                 </div>
               </div>
             )}
-        </section>
+          </section>
+        )}
 
         {/* 2-Player Matchup Slots */}
         <section className="flex flex-col gap-gutter-sm">
@@ -322,7 +399,7 @@ export function PrivateRoomSetupView({
             <h2 className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
               Players ({hasSecondPlayer ? '2/2' : '1/2'})
             </h2>
-            {isHost && (
+            {isHost && !isLocalMatch && (
               <button
                 type="button"
                 onClick={() =>
@@ -343,33 +420,35 @@ export function PrivateRoomSetupView({
           </div>
 
           <div className="grid grid-cols-2 gap-gutter-sm">
-            {/* Host */}
+            {/* Host / Player 1 */}
             <div className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container p-gutter-md shadow-sm flex flex-col items-center text-center gap-gutter-sm min-w-0">
               <div className="relative">
                 <PlayerAvatar
                   src={room.hostPhoto || STITCH_AVATAR_URL}
-                  name={room.hostName}
+                  name={isLocalMatch ? p1Name : room.hostName}
                   sizeClass="stitch-avatar-lg"
                   fallbackToStitch
                   className="ring-2 ring-light-primary dark:ring-dark-primary"
                 />
-                <span className="absolute -bottom-1 -right-1 w-[clamp(1.35rem,1.2rem+0.5vw,1.7rem)] h-[clamp(1.35rem,1.2rem+0.5vw,1.7rem)] rounded-full bg-light-primary text-light-on-primary flex items-center justify-center">
-                  <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-                    {room.voiceLive ? 'mic' : 'mic_off'}
+                {!isLocalMatch && (
+                  <span className="absolute -bottom-1 -right-1 w-[clamp(1.35rem,1.2rem+0.5vw,1.7rem)] h-[clamp(1.35rem,1.2rem+0.5vw,1.7rem)] rounded-full bg-light-primary text-light-on-primary flex items-center justify-center">
+                    <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                      {room.voiceLive ? 'mic' : 'mic_off'}
+                    </span>
                   </span>
-                </span>
+                )}
               </div>
               <div className="flex flex-col w-full min-w-0">
                 <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
-                  {room.hostName}
+                  {isLocalMatch ? p1Name || 'Player 1' : room.hostName}
                 </span>
                 <span className="font-label text-label-sm text-light-primary dark:text-dark-primary">
-                  Host · Ready
+                  {isLocalMatch ? 'Player 1 · Ready' : 'Host · Ready'}
                 </span>
               </div>
             </div>
 
-            {/* Guest or Tara AI or Waiting Seat */}
+            {/* Guest / Player 2 / Tara AI / Waiting Seat */}
             <div className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container p-gutter-md shadow-sm flex flex-col items-center text-center gap-gutter-sm min-w-0">
               <div className="relative">
                 {hasSecondPlayer ? (
@@ -377,9 +456,9 @@ export function PrivateRoomSetupView({
                     src={
                       room.opponentType === 'bot'
                         ? STITCH_TARA_AVATAR_URL
-                        : room.guestPhoto || STITCH_TARA_AVATAR_URL
+                        : room.guestPhoto || (isLocalMatch ? STITCH_AVATAR_URL : STITCH_TARA_AVATAR_URL)
                     }
-                    name={room.guestName}
+                    name={isLocalMatch ? p2Name : room.guestName}
                     sizeClass="stitch-avatar-lg"
                     fallbackToStitch
                     className="ring-2 ring-light-secondary dark:ring-dark-secondary"
@@ -391,24 +470,32 @@ export function PrivateRoomSetupView({
                     </span>
                   </div>
                 )}
-                <span
-                  className={`absolute -bottom-1 -right-1 w-[clamp(1.35rem,1.2rem+0.5vw,1.7rem)] h-[clamp(1.35rem,1.2rem+0.5vw,1.7rem)] rounded-full flex items-center justify-center ${
-                    hasSecondPlayer
-                      ? 'bg-light-secondary text-light-on-secondary'
-                      : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant'
-                  }`}
-                >
-                  <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-                    {hasSecondPlayer ? 'mic' : 'hourglass_top'}
+                {!isLocalMatch && (
+                  <span
+                    className={`absolute -bottom-1 -right-1 w-[clamp(1.35rem,1.2rem+0.5vw,1.7rem)] h-[clamp(1.35rem,1.2rem+0.5vw,1.7rem)] rounded-full flex items-center justify-center ${
+                      hasSecondPlayer
+                        ? 'bg-light-secondary text-light-on-secondary'
+                        : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                      {hasSecondPlayer ? 'mic' : 'hourglass_top'}
+                    </span>
                   </span>
-                </span>
+                )}
               </div>
               <div className="flex flex-col w-full min-w-0">
                 <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
-                  {hasSecondPlayer ? room.guestName : 'Waiting'}
+                  {isLocalMatch
+                    ? p2Name || 'Player 2'
+                    : hasSecondPlayer
+                    ? room.guestName
+                    : 'Waiting'}
                 </span>
                 <span className="font-label text-label-sm text-light-secondary dark:text-dark-secondary">
-                  {room.opponentType === 'bot'
+                  {isLocalMatch
+                    ? 'Player 2 · Ready'
+                    : room.opponentType === 'bot'
                     ? 'Club AI · Ready'
                     : hasSecondPlayer
                     ? 'Joined · Ready'
@@ -427,15 +514,19 @@ export function PrivateRoomSetupView({
                 Customize Board Style
               </h2>
               <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Both players preview &amp; finalize before start
+                {isLocalMatch
+                  ? 'Pick your tabletop wood & disc finish'
+                  : 'Both players preview & finalize before start'}
               </span>
             </div>
-            <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary font-label text-label-sm">
-              <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-                {room.styleFinalized ? 'check_circle' : 'pending'}
+            {!isLocalMatch && (
+              <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary font-label text-label-sm">
+                <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                  {room.styleFinalized ? 'check_circle' : 'pending'}
+                </span>
+                <span>{room.styleFinalized ? 'Both Agreed' : 'Customizing'}</span>
               </span>
-              <span>{room.styleFinalized ? 'Both Agreed' : 'Customizing'}</span>
-            </span>
+            )}
           </div>
 
           {/* Live Shared Real Board + Discs Preview */}
@@ -664,36 +755,38 @@ export function PrivateRoomSetupView({
               </svg>
             </div>
 
-            <div className="flex items-center justify-between gap-gutter-sm pt-1">
-              <div className="flex flex-col">
-                <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  {room.hostName}:{' '}
-                  <strong className="text-light-primary dark:text-dark-primary">
-                    {styleLabel}
-                  </strong>
-                </span>
-                <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  {hasSecondPlayer ? room.guestName : 'Friend'}:{' '}
-                  <strong className="text-light-secondary dark:text-dark-secondary">
-                    {styleLabel}
-                  </strong>
-                </span>
+            {!isLocalMatch && (
+              <div className="flex items-center justify-between gap-gutter-sm pt-1">
+                <div className="flex flex-col">
+                  <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {room.hostName}:{' '}
+                    <strong className="text-light-primary dark:text-dark-primary">
+                      {styleLabel}
+                    </strong>
+                  </span>
+                  <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {hasSecondPlayer ? room.guestName : 'Friend'}:{' '}
+                    <strong className="text-light-secondary dark:text-dark-secondary">
+                      {styleLabel}
+                    </strong>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSetup({ styleFinalized: !room.styleFinalized })}
+                  className={`shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-full font-label text-label-sm transition-colors duration-state-change ease-state-change ${
+                    room.styleFinalized
+                      ? 'bg-light-surface-variant dark:bg-dark-surface-variant text-light-on-surface dark:text-dark-on-surface'
+                      : 'bg-light-primary text-light-on-primary'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                    verified
+                  </span>
+                  <span>{room.styleFinalized ? 'Style Finalized' : 'Confirm Style'}</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => onUpdateSetup({ styleFinalized: !room.styleFinalized })}
-                className={`shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-full font-label text-label-sm transition-colors duration-state-change ease-state-change ${
-                  room.styleFinalized
-                    ? 'bg-light-surface-variant dark:bg-dark-surface-variant text-light-on-surface dark:text-dark-on-surface'
-                    : 'bg-light-primary text-light-on-primary'
-                }`}
-              >
-                <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-                  verified
-                </span>
-                <span>{room.styleFinalized ? 'Style Finalized' : 'Confirm Style'}</span>
-              </button>
-            </div>
+            )}
           </div>
 
           {/* Board & Disc Style Pickers */}
@@ -778,52 +871,54 @@ export function PrivateRoomSetupView({
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-gutter-xs border-t border-light-outline-variant/40 dark:border-dark-outline-variant/40">
-            <div className="flex items-center gap-gutter-sm">
-              <span
-                className="material-symbols-outlined text-light-primary dark:text-dark-primary"
-                aria-hidden="true"
-              >
-                record_voice_over
-              </span>
-              <div className="flex flex-col">
-                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                  Live Voice Chat
+          {!isLocalMatch && (
+            <div className="flex items-center justify-between pt-gutter-xs border-t border-light-outline-variant/40 dark:border-dark-outline-variant/40">
+              <div className="flex items-center gap-gutter-sm">
+                <span
+                  className="material-symbols-outlined text-light-primary dark:text-dark-primary"
+                  aria-hidden="true"
+                >
+                  record_voice_over
                 </span>
-                <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  {voiceState?.status === 'connected'
-                    ? 'WebRTC audio connected'
-                    : voiceState?.status === 'connecting'
-                    ? 'Connecting live audio...'
-                    : voiceState?.status === 'mic-denied'
-                    ? 'Mic blocked — listening only'
-                    : 'Mic active on match start'}
-                </span>
+                <div className="flex flex-col">
+                  <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                    Live Voice Chat
+                  </span>
+                  <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {voiceState?.status === 'connected'
+                      ? 'WebRTC audio connected'
+                      : voiceState?.status === 'connecting'
+                      ? 'Connecting live audio...'
+                      : voiceState?.status === 'mic-denied'
+                      ? 'Mic blocked — listening only'
+                      : 'Mic active on match start'}
+                  </span>
+                </div>
               </div>
-            </div>
-            <div className="flex items-center gap-1.5">
-              {voiceState?.status === 'mic-denied' && (
+              <div className="flex items-center gap-1.5">
+                {voiceState?.status === 'mic-denied' && (
+                  <button
+                    type="button"
+                    onClick={voiceState.retryMic}
+                    className="px-2.5 py-1 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm"
+                  >
+                    Retry Mic
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={voiceState.retryMic}
-                  className="px-2.5 py-1 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm"
+                  onClick={onToggleVoice}
+                  className={`px-2.5 py-1 rounded-full font-label text-label-sm ${
+                    effectiveMicOn
+                      ? 'bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary'
+                      : 'bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface-variant'
+                  }`}
                 >
-                  Retry Mic
+                  {effectiveMicOn ? 'On' : 'Muted'}
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={onToggleVoice}
-                className={`px-2.5 py-1 rounded-full font-label text-label-sm ${
-                  effectiveMicOn
-                    ? 'bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary'
-                    : 'bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface-variant'
-                }`}
-              >
-                {effectiveMicOn ? 'On' : 'Muted'}
-              </button>
+              </div>
             </div>
-          </div>
+          )}
         </section>
       </main>
 
@@ -842,6 +937,8 @@ export function PrivateRoomSetupView({
             <span>
               {starting
                 ? 'Starting Match...'
+                : isLocalMatch
+                ? 'Start Offline 2P Match'
                 : room.opponentType === 'bot'
                 ? 'Start Match vs Tara'
                 : hasSecondPlayer
@@ -855,16 +952,18 @@ export function PrivateRoomSetupView({
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={handleShareLink}
-          className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-3 rounded-md bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface font-label text-label-lg hover:bg-light-surface-variant dark:hover:bg-dark-surface-variant active:scale-95 transition-transform duration-state-change ease-state-change"
-        >
-          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-            share
-          </span>
-          <span>{copiedLink ? 'Invite Link Copied!' : 'Share Private Link'}</span>
-        </button>
+        {!isLocalMatch && (
+          <button
+            type="button"
+            onClick={handleShareLink}
+            className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-3 rounded-md bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface font-label text-label-lg hover:bg-light-surface-variant dark:hover:bg-dark-surface-variant active:scale-95 transition-transform duration-state-change ease-state-change"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              share
+            </span>
+            <span>{copiedLink ? 'Invite Link Copied!' : 'Share Private Link'}</span>
+          </button>
+        )}
       </footer>
     </div>
   );

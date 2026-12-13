@@ -8,12 +8,14 @@ interface LoginOnboardingViewProps {
   actionError: string;
   signingIn: boolean;
   onSignIn: () => Promise<void>;
+  onPlayOffline2P: () => void;
 }
 
 export function LoginOnboardingView({
   actionError,
   signingIn,
   onSignIn,
+  onPlayOffline2P,
 }: LoginOnboardingViewProps) {
   return (
     <main className="min-h-screen stitch-shell bg-light-surface dark:bg-dark-surface px-page-margin py-gutter-lg flex flex-col justify-between gap-gutter-lg">
@@ -94,8 +96,8 @@ export function LoginOnboardingView({
             Carrom nights with your circle
           </h1>
           <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">
-            Create private 2-player rooms, talk live while you line up your shot, and send quick
-            reactions across the board.
+            Create private 2-player rooms, talk live while you line up your shot, or pass one
+            phone offline for instant 2-player matches.
           </p>
         </div>
 
@@ -120,13 +122,13 @@ export function LoginOnboardingView({
               className="material-symbols-outlined text-light-secondary dark:text-dark-secondary text-headline-md"
               aria-hidden="true"
             >
-              vpn_key
+              smartphone
             </span>
             <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-              Private
+              Same Phone
             </span>
             <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Invite-only rooms
+              Offline Pass &amp; Play
             </span>
           </div>
           <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low p-3 flex flex-col gap-gutter-xs">
@@ -146,7 +148,7 @@ export function LoginOnboardingView({
         </div>
       </section>
 
-      {/* Google Sign-In Action */}
+      {/* Google Sign-In & Offline Pass-and-Play Actions */}
       <footer className="flex flex-col gap-gutter-sm pb-gutter-sm">
         {actionError && (
           <div
@@ -176,8 +178,19 @@ export function LoginOnboardingView({
           <span>{signingIn ? 'Connecting to Google...' : 'Continue with Google'}</span>
         </button>
 
+        <button
+          type="button"
+          onClick={onPlayOffline2P}
+          className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-3 rounded-md bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface font-label text-label-lg hover:bg-light-surface-variant dark:hover:bg-dark-surface-variant active:scale-95 transition-transform duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary whitespace-nowrap"
+        >
+          <span className="material-symbols-outlined text-title-md text-light-secondary dark:text-dark-secondary" aria-hidden="true">
+            smartphone
+          </span>
+          <span>Play Offline 2P (Same Phone)</span>
+        </button>
+
         <p className="text-center font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-          Syncs your friend circle and room history across devices.
+          Google Sign-In syncs your circle online; Offline 2P plays right away on one device.
         </p>
       </footer>
     </main>

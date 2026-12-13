@@ -54,6 +54,7 @@ export function VictoryRematchView({
   onBackToLobby,
 }: VictoryRematchViewProps) {
   const effectiveMic = micActive ?? room.voiceLive;
+  const isLocalMatch = room.opponentType === 'local';
   const [burstPieces, setBurstPieces] = useState<BurstPiece[]>([]);
   const [cheerStatus, setCheerStatus] = useState<string>('');
   const [sendingCheer, setSendingCheer] = useState(false);
@@ -104,7 +105,10 @@ export function VictoryRematchView({
   const handleCheerClick = async (cheerType: CheerType, message: string) => {
     spawnGlitterBurst();
     soundFX.playCheer();
-    setCheerStatus(`Sent "${message}" to ${opponentName}`);
+    const statusText = isLocalMatch
+      ? `${message}!`
+      : `Sent "${message}" to ${opponentName}`;
+    setCheerStatus(statusText);
     if (!isHistoryPreview && !sendingCheer) {
       setSendingCheer(true);
       try {
@@ -114,7 +118,7 @@ export function VictoryRematchView({
       }
     }
     setTimeout(() => {
-      setCheerStatus((curr) => (curr === `Sent "${message}" to ${opponentName}` ? '' : curr));
+      setCheerStatus((curr) => (curr === statusText ? '' : curr));
     }, 2200);
   };
 
@@ -140,36 +144,45 @@ export function VictoryRematchView({
 
   return (
     <div className="min-h-screen stitch-shell px-page-margin py-gutter-lg flex flex-col justify-between gap-gutter-md">
-      {/* Top Room & Voice Status */}
+      {/* Top Room & Voice / Offline Status */}
       <header className="flex items-center justify-between gap-gutter-sm">
         <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low font-mono text-label-md text-light-on-surface dark:text-dark-on-surface tabular-nums whitespace-nowrap shrink-0">
-          {room.roomCode} · {formatModeLabel(room.mode)}
+          {isLocalMatch ? '2P OFFLINE' : room.roomCode} · {formatModeLabel(room.mode)}
         </span>
-        <button
-          type="button"
-          onClick={onToggleVoice}
-          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full font-label text-label-sm transition-colors whitespace-nowrap shrink-0 ${
-            effectiveMic
-              ? 'bg-light-primary/10 text-light-primary dark:bg-dark-primary/15 dark:text-dark-primary'
-              : 'bg-light-surface-container-high text-light-on-surface-variant dark:bg-dark-surface-container-high dark:text-dark-on-surface-variant'
-          }`}
-          title="Toggle microphone"
-        >
-          <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-            {effectiveMic
-              ? voiceState?.isLocalSpeaking || voiceState?.isRemoteSpeaking
-                ? 'graphic_eq'
-                : 'mic'
-              : 'mic_off'}
+        {isLocalMatch ? (
+          <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary font-label text-label-sm whitespace-nowrap shrink-0">
+            <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+              phonelink_ring
+            </span>
+            <span>Offline · Same Phone</span>
           </span>
-          <span>
-            {effectiveMic
-              ? voiceState?.status === 'connected'
-                ? 'Voice Connected'
-                : 'Voice Still Live'
-              : 'Mic Muted'}
-          </span>
-        </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onToggleVoice}
+            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full font-label text-label-sm transition-colors whitespace-nowrap shrink-0 ${
+              effectiveMic
+                ? 'bg-light-primary/10 text-light-primary dark:bg-dark-primary/15 dark:text-dark-primary'
+                : 'bg-light-surface-container-high text-light-on-surface-variant dark:bg-dark-surface-container-high dark:text-dark-on-surface-variant'
+            }`}
+            title="Toggle microphone"
+          >
+            <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+              {effectiveMic
+                ? voiceState?.isLocalSpeaking || voiceState?.isRemoteSpeaking
+                  ? 'graphic_eq'
+                  : 'mic'
+                : 'mic_off'}
+            </span>
+            <span>
+              {effectiveMic
+                ? voiceState?.status === 'connected'
+                  ? 'Voice Connected'
+                  : 'Voice Still Live'
+                : 'Mic Muted'}
+            </span>
+          </button>
+        )}
       </header>
 
       <main className="flex-1 flex flex-col justify-center gap-gutter-md">
@@ -360,7 +373,8 @@ export function VictoryRematchView({
             <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low p-3 flex flex-col items-center gap-1">
               <div className="flex items-center justify-center gap-1.5 max-w-full">
                 <span className="font-label text-label-sm text-light-primary dark:text-dark-primary truncate">
-                  {room.hostName} {myRole === 'host' && !isHistoryPreview ? '(You)' : ''}
+                  {room.hostName}{' '}
+                  {isLocalMatch ? '(P1)' : myRole === 'host' && !isHistoryPreview ? '(You)' : ''}
                 </span>
                 <span
                   className={`shrink-0 px-1.5 py-0.5 rounded-full font-label text-[0.65rem] ${
@@ -385,7 +399,8 @@ export function VictoryRematchView({
             <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low p-3 flex flex-col items-center gap-1">
               <div className="flex items-center justify-center gap-1.5 max-w-full">
                 <span className="font-label text-label-sm text-light-secondary dark:text-dark-secondary truncate">
-                  {room.guestName} {myRole === 'guest' && !isHistoryPreview ? '(You)' : ''}
+                  {room.guestName}{' '}
+                  {isLocalMatch ? '(P2)' : myRole === 'guest' && !isHistoryPreview ? '(You)' : ''}
                 </span>
                 <span
                   className={`shrink-0 px-1.5 py-0.5 rounded-full font-label text-[0.65rem] ${

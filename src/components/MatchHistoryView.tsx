@@ -54,7 +54,7 @@ export function MatchHistoryView({
 
   const filteredMatches = recentMatches.filter((m) => {
     if (filter === 'all') return true;
-    const iAmHost = m.hostUid === user.uid;
+    const iAmHost = m.opponentType === 'local' ? true : m.hostUid === user.uid;
     const iWon =
       (iAmHost && m.winnerRole === 'host') ||
       (!iAmHost && m.winnerRole === 'guest');
@@ -152,7 +152,8 @@ export function MatchHistoryView({
           ) : (
             <div className="flex flex-col gap-gutter-sm">
               {filteredMatches.map((m, idx) => {
-                const iAmHost = m.hostUid === user.uid;
+                const isLocal = m.opponentType === 'local';
+                const iAmHost = isLocal ? true : m.hostUid === user.uid;
                 const myName = iAmHost ? m.hostName : m.guestName;
                 const myPhoto = iAmHost ? m.hostPhoto : m.guestPhoto;
                 const oppName = iAmHost ? m.guestName : m.hostName;
@@ -197,17 +198,23 @@ export function MatchHistoryView({
                         <div className="flex flex-col min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
-                              vs {oppName}
+                              {isLocal ? `${myName} vs ${oppName}` : `vs ${oppName}`}
                             </span>
-                            <span
-                              className={`shrink-0 px-2 py-0.5 rounded-full font-label text-label-sm ${
-                                iWon
-                                  ? 'bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary'
-                                  : 'bg-light-error-container/70 dark:bg-dark-error-container/70 text-light-on-error-container dark:text-dark-on-error-container'
-                              }`}
-                            >
-                              {iWon ? 'Won' : 'Lost'}
-                            </span>
+                            {isLocal ? (
+                              <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary font-label text-label-sm">
+                                Same Phone
+                              </span>
+                            ) : (
+                              <span
+                                className={`shrink-0 px-2 py-0.5 rounded-full font-label text-label-sm ${
+                                  iWon
+                                    ? 'bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary'
+                                    : 'bg-light-error-container/70 dark:bg-dark-error-container/70 text-light-on-error-container dark:text-dark-on-error-container'
+                                }`}
+                              >
+                                {iWon ? 'Won' : 'Lost'}
+                              </span>
+                            )}
                             {isForfeit && (
                               <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-on-surface-variant dark:text-dark-on-surface-variant font-label text-[0.65rem]">
                                 Forfeit
@@ -215,7 +222,8 @@ export function MatchHistoryView({
                             )}
                           </div>
                           <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                            {formatModeLabel(m.mode)} · {m.roomCode} · {formatMatchDate(m.createdAt)}
+                            {formatModeLabel(m.mode)} · {isLocal ? 'Offline 2P' : m.roomCode} ·{' '}
+                            {formatMatchDate(m.createdAt)}
                           </span>
                         </div>
                       </button>
@@ -244,7 +252,7 @@ export function MatchHistoryView({
                             fallbackToStitch
                           />
                           <span className="font-label text-label-sm text-light-on-surface dark:text-dark-on-surface truncate">
-                            You
+                            {isLocal ? `${myName} (P1)` : 'You'}
                           </span>
                           <span
                             className={`ml-auto shrink-0 font-label text-[0.65rem] px-1.5 py-0.5 rounded-full ${

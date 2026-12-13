@@ -138,9 +138,21 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
   const oppActionLabelRef = useRef('');
   const shotSecondsRef = useRef(15);
 
+  const isLocalMatch = room.opponentType === 'local';
+  const [autoFlipLocal, setAutoFlipLocal] = useState(true);
+
+  const activeControlRole: PlayerRole = isLocalMatch ? room.currentTurn : myRole;
+  const viewerRole: PlayerRole = isLocalMatch
+    ? autoFlipLocal
+      ? room.currentTurn
+      : 'host'
+    : myRole;
+  const bottomRole: PlayerRole = viewerRole;
+  const topRole: PlayerRole = viewerRole === 'host' ? 'guest' : 'host';
+
   const strikerPosRef = useRef<{ x: number; y: number }>({
     x: CENTER_X,
-    y: myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y,
+    y: room.currentTurn === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y,
   });
   const piecesRef = useRef<BoardPiece[]>(room.boardState);
   const isAnimatingRef = useRef(false);
@@ -178,16 +190,19 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
 
   const hostColor: PlayerColor = room.hostColor || 'white';
   const guestColor: PlayerColor = hostColor === 'white' ? 'black' : 'white';
-  const myColor: PlayerColor = myRole === 'host' ? hostColor : guestColor;
-  const oppRole: PlayerRole = myRole === 'host' ? 'guest' : 'host';
-  const oppColor: PlayerColor = oppRole === 'host' ? hostColor : guestColor;
+  const bottomColor: PlayerColor = bottomRole === 'host' ? hostColor : guestColor;
+  const topColor: PlayerColor = topRole === 'host' ? hostColor : guestColor;
 
   const isMyTurn = room.status === 'playing' && room.currentTurn === myRole;
+  const canControlTurn =
+    room.status === 'playing' && (isLocalMatch || room.currentTurn === myRole);
   const activeShooter = room.currentTurn;
+  const activeShooterName =
+    activeShooter === 'host' ? room.hostName : room.guestName;
   const boardStyle: BoardStyle = room.boardStyle || 'classic';
   const discStyle: DiscStyle = room.discStyle || 'wood';
   const theme = BOARD_THEMES[boardStyle] || BOARD_THEMES.classic;
-  const flipForGuest = myRole === 'guest';
+  const flipForGuest = viewerRole === 'guest';
 
   const dpr = useMemo(
     () => (typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2.5) : 1),
@@ -198,8 +213,10 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
   roomRef.current = room;
   const onCommitShotRef = useRef(onCommitShot);
   onCommitShotRef.current = onCommitShot;
-  const isMyTurnRef = useRef(isMyTurn);
-  isMyTurnRef.current = isMyTurn;
+  const isMyTurnRef = useRef(canControlTurn);
+  isMyTurnRef.current = canControlTurn;
+  const activeControlRoleRef = useRef(activeControlRole);
+  activeControlRoleRef.current = activeControlRole;
 
   const syncTimerAndOppDom = useCallback(() => {
     const secStr = `0:${String(shotSecondsRef.current).padStart(2, '0')}`;
@@ -307,7 +324,14 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
     syncTimerAndOppDom();
     syncPowerReadoutDom();
     drawCurrentFrame();
-  }, [drawCurrentFrame, isMyTurn, isAnimating, syncPowerReadoutDom, syncTimerAndOppDom]);
+  }, [
+    drawCurrentFrame,
+    canControlTurn,
+    flipForGuest,
+    isAnimating,
+    syncPowerReadoutDom,
+    syncTimerAndOppDom,
+  ]);
 
   // Sync board pieces and reset striker when room turn/state updates
   useEffect(() => {
@@ -353,7 +377,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
   // Persist user's assigned color on turn 0 so every New Game changes color, and show V/S pop-up
   useEffect(() => {
     if (room.status === 'playing' && room.turnCount === 0) {
-      saveLastAssignedColor(myUid, myColor);
+      saveLastAssignedColor(myUid, myRole === 'host' ? hostColor : guestColor);
       if (!shownVsTurnZeroRef.current) {
         shownVsTurnZeroRef.current = true;
         setShowVsModal(true);
@@ -362,7 +386,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
     } else {
       shownVsTurnZeroRef.current = false;
     }
-  }, [room.status, room.turnCount, myUid, myColor]);
+  }, [room.status, room.turnCount, myUid, myRole, hostColor, guestColor]);
 
   useEffect(() => {
     if (!showVsModal) return;
@@ -377,14 +401,17 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
     if (notifiedTurnKeyRef.current === turnKey) return;
     notifiedTurnKeyRef.current = turnKey;
 
-    const myTurnNow = room.currentTurn === myRole;
+    const myTurnNow = isLocalMatch ? true : room.currentTurn === myRole;
     const activeName =
       room.currentTurn === 'host' ? room.hostName : room.guestName;
+    const activeColor = room.currentTurn === 'host' ? hostColor : guestColor;
     const noticeId = Date.now();
     setTurnNotice({
       id: noticeId,
-      text: myTurnNow
-        ? `Your Turn! (${myColor === 'white' ? 'White' : 'Black'} pieces)`
+      text: isLocalMatch
+        ? `${activeName}'s Turn! (${activeColor === 'white' ? 'White' : 'Black'} pieces)`
+        : myTurnNow
+        ? `Your Turn! (${(myRole === 'host' ? hostColor : guestColor) === 'white' ? 'White' : 'Black'} pieces)`
         : `${activeName}'s Turn`,
       isMyTurn: myTurnNow,
     });
@@ -400,8 +427,10 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
     room.currentTurn,
     room.hostName,
     room.guestName,
+    isLocalMatch,
     myRole,
-    myColor,
+    hostColor,
+    guestColor,
     showVsModal,
   ]);
 
@@ -431,14 +460,14 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
       id: fid,
       emoji: maybeEmoji,
       senderName: latest.senderName,
-      fromMe: latest.senderUid === myUid,
+      fromMe: !isLocalMatch && latest.senderUid === myUid,
     });
     soundFX.playCheer();
     const timer = window.setTimeout(() => {
       setFloatingEmoji((curr) => (curr?.id === fid ? null : curr));
     }, 2400);
     return () => clearTimeout(timer);
-  }, [cheers[0]?.id, cheers[0]?.message, myUid]);
+  }, [cheers[0]?.id, cheers[0]?.message, isLocalMatch, myUid]);
 
   // Coordinate helpers between physics space (600x600) and viewer space (flipped 180° for Guest)
   const toView = useCallback(
@@ -751,6 +780,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
   useEffect(() => {
     if (room.opponentType !== 'pvp' || room.status !== 'playing') return;
 
+    const remoteOppRole: PlayerRole = myRole === 'host' ? 'guest' : 'host';
     const unsub = onSnapshot(
       doc(db, 'rooms', room.roomCode, 'live', 'turn'),
       (snap) => {
@@ -759,7 +789,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
         shotSeqRef.current = Math.max(shotSeqRef.current, live.shotSeq || 0);
 
         const currentRoom = roomRef.current;
-        if (currentRoom.currentTurn !== oppRole || live.actorRole !== oppRole) return;
+        if (currentRoom.currentTurn !== remoteOppRole || live.actorRole !== remoteOppRole) return;
 
         // Check for live shot launch trigger
         if (
@@ -772,7 +802,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
           strikerPosRef.current = { x: live.shotStrikerX, y: live.shotStrikerY };
           syncSliderDom(live.shotStrikerX);
           launchPhysicsShotRef.current(
-            oppRole,
+            remoteOppRole,
             live.shotStrikerX,
             live.shotStrikerY,
             live.shotVx,
@@ -787,7 +817,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
           !isAnimatingRef.current &&
           waitingServerTurnRef.current === null
         ) {
-          const oppBaselineY = oppRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
+          const oppBaselineY = remoteOppRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
           strikerPosRef.current = { x: live.strikerX, y: oppBaselineY };
           syncSliderDom(live.strikerX);
           const viewAngle = flipForGuest
@@ -813,7 +843,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
     return unsub;
   }, [
     flipForGuest,
-    oppRole,
+    myRole,
     room.opponentType,
     room.roomCode,
     room.status,
@@ -890,11 +920,11 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
   useEffect(() => {
     if (room.status !== 'playing' || isAnimating || showVsModal) return;
     if (lowTimeSec !== null && lowTimeSec >= 1 && lowTimeSec <= 5) {
-      if (isMyTurn || lowTimeSec <= 3) {
-        soundFX.playCountdownTick(isMyTurn && lowTimeSec <= 2);
+      if (canControlTurn || lowTimeSec <= 3) {
+        soundFX.playCountdownTick(canControlTurn && lowTimeSec <= 2);
       }
     }
-  }, [lowTimeSec, room.status, isAnimating, showVsModal, isMyTurn]);
+  }, [lowTimeSec, room.status, isAnimating, showVsModal, canControlTurn]);
 
   // 15-second shot countdown timer (updates DOM directly for 15..6s; zero React re-renders!)
   useEffect(() => {
@@ -909,6 +939,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
         if (isMyTurnRef.current && !committingRef.current) {
           soundFX.playFoul();
           const currentRoom = roomRef.current;
+          const shooter = activeControlRoleRef.current;
           const sPos = strikerPosRef.current;
           const simBodies = createSimBodies(
             currentRoom.boardState,
@@ -918,7 +949,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
             0
           );
           const resolution = evaluateTurnOutcome({
-            shooter: myRole,
+            shooter,
             hostColor,
             hostName: currentRoom.hostName,
             guestName: currentRoom.guestName,
@@ -930,7 +961,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
             prevGuestScore: currentRoom.guestScore,
           });
           resolution.summary = `${
-            myRole === 'host' ? currentRoom.hostName : currentRoom.guestName
+            shooter === 'host' ? currentRoom.hostName : currentRoom.guestName
           } timed out — turn passes`;
           committingRef.current = true;
           onCommitShotRef.current(resolution).finally(() => {
@@ -950,17 +981,17 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
       }
     }, 1000);
     return () => clearInterval(id);
-  }, [room.status, isAnimating, showVsModal, hostColor, myRole, syncTimerAndOppDom]);
+  }, [room.status, isAnimating, showVsModal, hostColor, syncTimerAndOppDom]);
 
   useEffect(() => {
-    if (!isMyTurn || isAnimating) {
+    if (!canControlTurn || isAnimating) {
       if (aimDraftRef.current.dragging) {
         aimDraftRef.current = { angleRad: 0, powerPct: 0, dragging: false };
       }
       syncPowerReadoutDom();
       scheduleDraw();
     }
-  }, [isMyTurn, isAnimating, scheduleDraw, syncPowerReadoutDom]);
+  }, [canControlTurn, isAnimating, scheduleDraw, syncPowerReadoutDom]);
 
   const getCanvasViewPoint = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -975,7 +1006,8 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
 
   const handleSliderChange = (nextViewX: number) => {
     if (!isMyTurnRef.current || isAnimatingRef.current) return;
-    const baselineY = myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
+    const baselineY =
+      activeControlRoleRef.current === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
     const physX = flipForGuest ? BOARD_SIZE - nextViewX : nextViewX;
     const validPhysX = findNearestValidStrikerX(
       physX,
@@ -1078,8 +1110,9 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
     }
 
     const currentRoom = roomRef.current;
+    const shooter = activeControlRoleRef.current;
     const powerFrac = Math.min(1, Math.max(0.08, armedPower / 100));
-    const baselineY = myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
+    const baselineY = shooter === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
     const finalStrikerX = isStrikerPositionValid(
       sPos.x,
       baselineY,
@@ -1122,7 +1155,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
       });
     }
 
-    launchPhysicsShot(myRole, finalStrikerX, baselineY, physVx, physVy, true);
+    launchPhysicsShot(shooter, finalStrikerX, baselineY, physVx, physVy, true);
   };
 
   const handlePointerCancel = () => {
@@ -1147,42 +1180,44 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
     await onSendCheer('emoji', `${emoji} ${label}`);
   };
 
-  // Player & Opponent HUD metadata using randomly assigned White / Black colors
-  const oppName = myRole === 'host' ? room.guestName : room.hostName;
-  const oppPhoto =
-    myRole === 'host'
-      ? room.guestPhoto || STITCH_TARA_AVATAR_URL
-      : room.hostPhoto || STITCH_AVATAR_URL;
-  const oppScore = myRole === 'host' ? room.guestScore : room.hostScore;
-  const myName = myRole === 'host' ? room.hostName : room.guestName;
-  const myPhoto =
-    myRole === 'host'
+  // Player HUD metadata (top/bottom follow viewerRole so Pass & Play flips naturally)
+  const topName = topRole === 'host' ? room.hostName : room.guestName;
+  const topPhoto =
+    topRole === 'host'
       ? room.hostPhoto || STITCH_AVATAR_URL
-      : room.guestPhoto || STITCH_TARA_AVATAR_URL;
-  const myScore = myRole === 'host' ? room.hostScore : room.guestScore;
+      : room.guestPhoto || (isLocalMatch ? STITCH_AVATAR_URL : STITCH_TARA_AVATAR_URL);
+  const topScore = topRole === 'host' ? room.hostScore : room.guestScore;
+
+  const bottomName = bottomRole === 'host' ? room.hostName : room.guestName;
+  const bottomPhoto =
+    bottomRole === 'host'
+      ? room.hostPhoto || STITCH_AVATAR_URL
+      : room.guestPhoto || (isLocalMatch ? STITCH_AVATAR_URL : STITCH_TARA_AVATAR_URL);
+  const bottomScore = bottomRole === 'host' ? room.hostScore : room.guestScore;
 
   const whiteLeft = renderPieces.filter((p) => p.type === 'white' && !p.pocketed).length;
   const blackLeft = renderPieces.filter((p) => p.type === 'black' && !p.pocketed).length;
-  const myLeft = myColor === 'white' ? whiteLeft : blackLeft;
-  const oppLeft = oppColor === 'white' ? whiteLeft : blackLeft;
-  const mySideLabel =
+  const bottomLeft = bottomColor === 'white' ? whiteLeft : blackLeft;
+  const topLeft = topColor === 'white' ? whiteLeft : blackLeft;
+  const bottomSideLabel =
     room.mode === 'freestyle'
-      ? `Freestyle · ${myColor === 'white' ? 'White' : 'Black'} · 120 pt goal`
-      : `${myColor === 'white' ? 'White' : 'Black'} pieces · ${myLeft} left`;
-  const oppSideLabel =
+      ? `Freestyle · ${bottomColor === 'white' ? 'White' : 'Black'} · 120 pt goal`
+      : `${bottomColor === 'white' ? 'White' : 'Black'} pieces · ${bottomLeft} left`;
+  const topSideLabel =
     room.mode === 'freestyle'
       ? `Freestyle · ${whiteLeft + blackLeft} discs left`
-      : `${oppColor === 'white' ? 'White' : 'Black'} pieces · ${oppLeft} left`;
+      : `${topColor === 'white' ? 'White' : 'Black'} pieces · ${topLeft} left`;
 
   const isTimeLow = room.status === 'playing' && !isAnimating && lowTimeSec !== null;
   const oppVoiceOn =
-    room.opponentType === 'bot' ? room.voiceLive : voiceState.remoteMicActive;
+    !isLocalMatch &&
+    (room.opponentType === 'bot' ? room.voiceLive : voiceState.remoteMicActive);
   const oppVoiceSpeaking =
-    room.opponentType === 'pvp' && voiceState.isRemoteSpeaking;
+    !isLocalMatch && room.opponentType === 'pvp' && voiceState.isRemoteSpeaking;
 
   return (
     <div className="h-[100dvh] max-h-[100dvh] overflow-hidden overscroll-none touch-none stitch-shell-board bg-light-surface dark:bg-dark-surface px-[clamp(0.4rem,1.6vw,0.85rem)] py-[clamp(0.28rem,0.8svh,0.65rem)] flex flex-col justify-between gap-[clamp(0.2rem,0.6svh,0.42rem)]">
-      {/* Top Room Bar & Opponent HUD */}
+      {/* Top Room Bar & Top Player HUD */}
       <header className="flex flex-col gap-[clamp(0.2rem,0.6svh,0.38rem)] shrink-0">
         <div className="flex items-center justify-between px-0.5 gap-gutter-xs">
           <button
@@ -1206,75 +1241,112 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
               className="material-symbols-outlined text-body-md text-light-primary dark:text-dark-primary shrink-0"
               aria-hidden="true"
             >
-              {room.isPrivate ? 'lock' : 'public'}
+              {isLocalMatch ? 'group' : room.isPrivate ? 'lock' : 'public'}
             </span>
             <span className="font-mono text-label-lg text-light-on-surface dark:text-dark-on-surface tabular-nums truncate">
-              {room.roomCode}
+              {isLocalMatch ? '2P OFFLINE' : room.roomCode}
             </span>
             <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">
               · {formatModeLabel(room.mode)}
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={onToggleSpeaker}
-            aria-label={speakerMuted ? 'Unmute opponent audio' : 'Mute opponent audio'}
-            title={speakerMuted ? 'Opponent audio muted' : 'Opponent audio on'}
-            className={`inline-flex items-center justify-center w-[clamp(1.9rem,1.7rem+0.6vw,2.4rem)] h-[clamp(1.9rem,1.7rem+0.6vw,2.4rem)] rounded-full transition-colors shrink-0 ${
-              speakerMuted
-                ? 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container'
-                : 'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high'
-            }`}
-          >
-            <span className="material-symbols-outlined text-[clamp(1rem,0.9rem+0.35vw,1.2rem)]" aria-hidden="true">
-              {speakerMuted ? 'volume_off' : 'volume_up'}
-            </span>
-          </button>
+          {isLocalMatch ? (
+            <button
+              type="button"
+              onClick={() => setAutoFlipLocal((prev) => !prev)}
+              aria-label={
+                autoFlipLocal
+                  ? 'Pass phone auto-flip enabled. Tap to lock tabletop view.'
+                  : 'Tabletop view locked. Tap to auto-flip board each turn.'
+              }
+              title={
+                autoFlipLocal
+                  ? 'Pass Phone Flip On (tap for Tabletop Lock)'
+                  : 'Tabletop Lock (tap for Pass Phone Flip)'
+              }
+              className={`inline-flex items-center gap-1 px-2.5 h-[clamp(1.9rem,1.7rem+0.6vw,2.4rem)] rounded-full font-label text-[clamp(0.7rem,0.65rem+0.18vw,0.8rem)] transition-colors shrink-0 ${
+                autoFlipLocal
+                  ? 'bg-light-primary/15 dark:bg-dark-primary/20 text-light-primary dark:text-dark-primary'
+                  : 'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-high'
+              }`}
+            >
+              <span
+                className="material-symbols-outlined text-[clamp(0.95rem,0.85rem+0.3vw,1.12rem)]"
+                aria-hidden="true"
+              >
+                {autoFlipLocal ? 'screen_rotation' : 'stay_current_portrait'}
+              </span>
+              <span>{autoFlipLocal ? 'Flip' : 'Fixed'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onToggleSpeaker}
+              aria-label={speakerMuted ? 'Unmute opponent audio' : 'Mute opponent audio'}
+              title={speakerMuted ? 'Opponent audio muted' : 'Opponent audio on'}
+              className={`inline-flex items-center justify-center w-[clamp(1.9rem,1.7rem+0.6vw,2.4rem)] h-[clamp(1.9rem,1.7rem+0.6vw,2.4rem)] rounded-full transition-colors shrink-0 ${
+                speakerMuted
+                  ? 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container'
+                  : 'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[clamp(1rem,0.9rem+0.35vw,1.2rem)]" aria-hidden="true">
+                {speakerMuted ? 'volume_off' : 'volume_up'}
+              </span>
+            </button>
+          )}
         </div>
 
-        {/* Opponent Card with Assigned Color, Voice & Live Gameplay Badge */}
+        {/* Top Player Card (Opponent in online, Waiting/Top-seat Player in Same-Phone 2P) */}
         <div
           className={`rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container px-[clamp(0.6rem,2vw,0.95rem)] py-[clamp(0.32rem,0.8svh,0.52rem)] shadow-sm flex items-center justify-between gap-[clamp(0.4rem,1.4vw,0.65rem)] transition-all duration-state-change ease-state-change ${
-            activeShooter === oppRole ? 'ring-2 ring-light-secondary dark:ring-dark-secondary' : ''
+            activeShooter === topRole ? 'ring-2 ring-light-secondary dark:ring-dark-secondary' : ''
           }`}
         >
           <div className="flex items-center gap-[clamp(0.45rem,1.5vw,0.65rem)] min-w-0">
             <div className="relative shrink-0">
               <PlayerAvatar
-                src={oppPhoto}
-                name={oppName}
+                src={topPhoto}
+                name={topName}
                 sizeClass="w-[clamp(2.1rem,1.9rem+0.8vw,2.6rem)] h-[clamp(2.1rem,1.9rem+0.8vw,2.6rem)]"
                 fallbackToStitch
                 className="ring-2 ring-light-secondary dark:ring-dark-secondary"
               />
-              <span
-                className={`absolute -bottom-0.5 -right-0.5 w-[clamp(0.9rem,0.82rem+0.25vw,1.1rem)] h-[clamp(0.9rem,0.82rem+0.25vw,1.1rem)] rounded-full flex items-center justify-center ${
-                  oppVoiceOn
-                    ? 'bg-light-primary text-light-on-primary'
-                    : 'bg-light-surface-container-highest text-light-on-surface-variant'
-                }`}
-              >
+              {!isLocalMatch && (
                 <span
-                  className="material-symbols-outlined !text-[clamp(0.62rem,0.56rem+0.2vw,0.75rem)] leading-none"
-                  aria-hidden="true"
+                  className={`absolute -bottom-0.5 -right-0.5 w-[clamp(0.9rem,0.82rem+0.25vw,1.1rem)] h-[clamp(0.9rem,0.82rem+0.25vw,1.1rem)] rounded-full flex items-center justify-center ${
+                    oppVoiceOn
+                      ? 'bg-light-primary text-light-on-primary'
+                      : 'bg-light-surface-container-highest text-light-on-surface-variant'
+                  }`}
                 >
-                  {oppVoiceOn ? 'mic' : 'mic_off'}
+                  <span
+                    className="material-symbols-outlined !text-[clamp(0.62rem,0.56rem+0.2vw,0.75rem)] leading-none"
+                    aria-hidden="true"
+                  >
+                    {oppVoiceOn ? 'mic' : 'mic_off'}
+                  </span>
                 </span>
-              </span>
+              )}
             </div>
             <div className="flex flex-col min-w-0 leading-snug gap-[1px]">
               <div className="flex items-center gap-[clamp(0.25rem,0.9vw,0.4rem)]">
                 <span
                   className={`shrink-0 w-3 h-3 rounded-full border ${
-                    oppColor === 'white'
+                    topColor === 'white'
                       ? 'bg-[#FFFDF8] border-[#B29B7E]'
                       : 'bg-[#1D211F] border-[#585D59]'
                   }`}
-                  title={oppColor === 'white' ? 'White pieces' : 'Black pieces'}
+                  title={topColor === 'white' ? 'White pieces' : 'Black pieces'}
                 />
+                {isLocalMatch && (
+                  <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-light-secondary/15 text-light-secondary dark:text-dark-secondary font-label text-[clamp(0.62rem,0.58rem+0.14vw,0.72rem)] leading-none">
+                    {topRole === 'host' ? 'P1' : 'P2'}
+                  </span>
+                )}
                 <span className="font-title text-[clamp(0.9rem,0.84rem+0.28vw,1.06rem)] text-light-on-surface dark:text-dark-on-surface truncate">
-                  {oppName}
+                  {topName}
                 </span>
                 {oppVoiceSpeaking ? (
                   <span className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-[clamp(0.68rem,0.63rem+0.18vw,0.78rem)] leading-none animate-pulse">
@@ -1286,7 +1358,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
                     </span>
                     <span>Speaking</span>
                   </span>
-                ) : voiceState.status === 'connecting' && room.opponentType === 'pvp' ? (
+                ) : !isLocalMatch && voiceState.status === 'connecting' && room.opponentType === 'pvp' ? (
                   <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant font-label text-[clamp(0.66rem,0.62rem+0.16vw,0.76rem)] leading-none">
                     Voice syncing...
                   </span>
@@ -1301,7 +1373,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
                     <span>{room.opponentType === 'pvp' ? 'Voice Live' : 'Voice Ready'}</span>
                   </span>
                 ) : null}
-                {activeShooter === oppRole && (
+                {activeShooter === topRole && (
                   <span
                     ref={oppTimerBadgeRef}
                     className="shrink-0 px-2 py-0.5 rounded-full bg-light-secondary/15 text-light-secondary dark:text-dark-secondary font-mono text-[clamp(0.68rem,0.63rem+0.18vw,0.78rem)] leading-none tabular-nums"
@@ -1309,14 +1381,14 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
                 )}
               </div>
               <span className="font-body text-[clamp(0.76rem,0.71rem+0.2vw,0.88rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                {oppSideLabel}
+                {topSideLabel}
               </span>
             </div>
           </div>
 
           <div className="shrink-0 flex flex-col items-center justify-center px-2.5 py-1 rounded-lg bg-light-secondary/10 dark:bg-dark-secondary/15 border border-light-secondary/25 dark:border-dark-secondary/25 leading-none min-w-[3.1rem]">
             <span className="font-headline text-[clamp(1.15rem,1.02rem+0.38vw,1.42rem)] font-bold text-light-secondary dark:text-dark-secondary tabular-nums">
-              {oppScore}
+              {topScore}
             </span>
             <span className="font-label text-[clamp(0.62rem,0.58rem+0.14vw,0.72rem)] uppercase tracking-wider text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
               pts
@@ -1336,7 +1408,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
             {isTimeLow && lowTimeSec !== null && (
               <div
                 className={`px-3 py-1 rounded-full shadow-lg font-label text-[clamp(0.78rem,0.72rem+0.25vw,0.92rem)] font-bold flex items-center gap-1.5 animate-pulse ${
-                  isMyTurn
+                  canControlTurn
                     ? 'bg-light-error text-white'
                     : 'bg-warning text-white'
                 }`}
@@ -1345,9 +1417,11 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
                   alarm
                 </span>
                 <span>
-                  {isMyTurn
+                  {isLocalMatch
+                    ? `${activeShooterName}'s time ending! 0:${String(lowTimeSec).padStart(2, '0')}`
+                    : isMyTurn
                     ? `Time ending! 0:${String(lowTimeSec).padStart(2, '0')} — Shoot now!`
-                    : `${oppName}'s time ending · 0:${String(lowTimeSec).padStart(2, '0')}`}
+                    : `${topName}'s time ending · 0:${String(lowTimeSec).padStart(2, '0')}`}
                 </span>
               </div>
             )}
@@ -1392,7 +1466,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerCancel}
               className={`w-full h-full block touch-none select-none ${
-                isMyTurn && !isAnimating ? 'cursor-grab active:cursor-grabbing' : ''
+                canControlTurn && !isAnimating ? 'cursor-grab active:cursor-grabbing' : ''
               }`}
               role="img"
               aria-label="Interactive 2-player Carrom board with discs and draggable striker"
@@ -1403,7 +1477,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
         {/* Striker Position Rail + Power Readout */}
         <div className="w-full rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low px-[clamp(0.55rem,2vw,0.9rem)] py-[clamp(0.22rem,0.55svh,0.4rem)] flex items-center gap-gutter-sm">
           <span className="font-label text-[clamp(0.74rem,0.69rem+0.2vw,0.88rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
-            {isMyTurn ? 'Slide' : oppName}
+            {isLocalMatch ? `Slide (${activeShooterName})` : isMyTurn ? 'Slide' : topName}
           </span>
           <input
             ref={sliderInputRef}
@@ -1411,7 +1485,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
             min={BASELINE_X_MIN}
             max={BASELINE_X_MAX}
             defaultValue={CENTER_X}
-            disabled={!isMyTurn || isAnimating}
+            disabled={!canControlTurn || isAnimating}
             onChange={(e) => handleSliderChange(Number(e.target.value))}
             aria-label="Position striker along baseline"
             className="w-full touch-pan-x accent-light-primary cursor-pointer disabled:opacity-50"
@@ -1478,16 +1552,16 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
           ))}
         </div>
 
-        {/* Current Player & Live Mic Control */}
+        {/* Bottom Player & Live Mic / Pass-Phone Indicator */}
         <div
           className={`rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container px-[clamp(0.6rem,2vw,0.95rem)] py-[clamp(0.32rem,0.8svh,0.52rem)] shadow-sm flex items-center justify-between gap-[clamp(0.4rem,1.4vw,0.65rem)] transition-all duration-state-change ease-state-change ${
-            isMyTurn ? 'ring-2 ring-light-primary dark:ring-dark-primary' : ''
+            activeShooter === bottomRole ? 'ring-2 ring-light-primary dark:ring-dark-primary' : ''
           }`}
         >
           <div className="flex items-center gap-[clamp(0.45rem,1.5vw,0.65rem)] min-w-0">
             <PlayerAvatar
-              src={myPhoto}
-              name={myName}
+              src={bottomPhoto}
+              name={bottomName}
               sizeClass="w-[clamp(2.1rem,1.9rem+0.8vw,2.6rem)] h-[clamp(2.1rem,1.9rem+0.8vw,2.6rem)]"
               fallbackToStitch
               className="ring-2 ring-light-primary dark:ring-dark-primary"
@@ -1496,23 +1570,28 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
               <div className="flex items-center gap-[clamp(0.25rem,0.9vw,0.4rem)]">
                 <span
                   className={`shrink-0 w-3 h-3 rounded-full border ${
-                    myColor === 'white'
+                    bottomColor === 'white'
                       ? 'bg-[#FFFDF8] border-[#B29B7E]'
                       : 'bg-[#1D211F] border-[#585D59]'
                   }`}
-                  title={myColor === 'white' ? 'White pieces' : 'Black pieces'}
+                  title={bottomColor === 'white' ? 'White pieces' : 'Black pieces'}
                 />
+                {isLocalMatch && (
+                  <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary font-label text-[clamp(0.62rem,0.58rem+0.14vw,0.72rem)] leading-none">
+                    {bottomRole === 'host' ? 'P1' : 'P2'}
+                  </span>
+                )}
                 <span className="font-title text-[clamp(0.9rem,0.84rem+0.28vw,1.06rem)] text-light-on-surface dark:text-dark-on-surface truncate">
-                  You ({myName})
+                  {isLocalMatch ? bottomName : `You (${bottomName})`}
                 </span>
-                {isMyTurn && (
+                {activeShooter === bottomRole && (
                   <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary font-label text-[clamp(0.68rem,0.63rem+0.18vw,0.78rem)] leading-none">
-                    Your Turn
+                    {isLocalMatch ? 'Turn' : 'Your Turn'}
                   </span>
                 )}
               </div>
               <span className="font-body text-[clamp(0.76rem,0.71rem+0.2vw,0.88rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                {mySideLabel}
+                {bottomSideLabel}
               </span>
             </div>
           </div>
@@ -1520,61 +1599,70 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
           <div className="flex items-center gap-[clamp(0.35rem,1.2vw,0.55rem)] shrink-0">
             <div className="flex flex-col items-center justify-center px-2.5 py-1 rounded-lg bg-light-primary/10 dark:bg-dark-primary/15 border border-light-primary/25 dark:border-dark-primary/25 leading-none min-w-[3.1rem]">
               <span className="font-headline text-[clamp(1.15rem,1.02rem+0.38vw,1.42rem)] font-bold text-light-primary dark:text-dark-primary tabular-nums">
-                {myScore}
+                {bottomScore}
               </span>
               <span className="font-label text-[clamp(0.62rem,0.58rem+0.14vw,0.72rem)] uppercase tracking-wider text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
                 pts
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (voiceState.status === 'mic-denied' && micActive) {
-                  voiceState.retryMic();
-                } else {
-                  onToggleMic();
+            {isLocalMatch ? (
+              <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-[clamp(0.25rem,0.65svh,0.42rem)] rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant font-label text-[clamp(0.72rem,0.68rem+0.18vw,0.84rem)]">
+                <span className="material-symbols-outlined !text-[clamp(0.86rem,0.8rem+0.2vw,1.02rem)] leading-none" aria-hidden="true">
+                  phonelink_ring
+                </span>
+                <span>Same Phone</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  if (voiceState.status === 'mic-denied' && micActive) {
+                    voiceState.retryMic();
+                  } else {
+                    onToggleMic();
+                  }
+                }}
+                aria-label={
+                  voiceState.status === 'mic-denied'
+                    ? 'Enable microphone'
+                    : micActive
+                    ? 'Mute microphone'
+                    : 'Unmute microphone'
                 }
-              }}
-              aria-label={
-                voiceState.status === 'mic-denied'
-                  ? 'Enable microphone'
-                  : micActive
-                  ? 'Mute microphone'
-                  : 'Unmute microphone'
-              }
-              className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-[clamp(0.25rem,0.65svh,0.42rem)] rounded-full font-label text-[clamp(0.74rem,0.69rem+0.18vw,0.86rem)] shadow-sm active:scale-95 transition-transform duration-state-change ease-state-change ${
-                voiceState.status === 'mic-denied'
-                  ? 'bg-warning text-white'
-                  : micActive
-                  ? 'bg-light-primary text-light-on-primary hover:bg-light-primary-container'
-                  : 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container'
-              }`}
-            >
-              <span
-                className={`material-symbols-outlined !text-[clamp(0.88rem,0.8rem+0.22vw,1.08rem)] leading-none ${
-                  voiceState.isLocalSpeaking ? 'animate-pulse' : ''
+                className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-[clamp(0.25rem,0.65svh,0.42rem)] rounded-full font-label text-[clamp(0.74rem,0.69rem+0.18vw,0.86rem)] shadow-sm active:scale-95 transition-transform duration-state-change ease-state-change ${
+                  voiceState.status === 'mic-denied'
+                    ? 'bg-warning text-white'
+                    : micActive
+                    ? 'bg-light-primary text-light-on-primary hover:bg-light-primary-container'
+                    : 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container'
                 }`}
-                aria-hidden="true"
               >
-                {voiceState.status === 'mic-denied'
-                  ? 'mic_off'
-                  : micActive
-                  ? voiceState.isLocalSpeaking
-                    ? 'graphic_eq'
-                    : 'mic'
-                  : 'mic_off'}
-              </span>
-              <span>
-                {voiceState.status === 'mic-denied'
-                  ? 'Enable Mic'
-                  : micActive
-                  ? voiceState.isLocalSpeaking
-                    ? 'Speaking'
-                    : 'Mic On'
-                  : 'Muted'}
-              </span>
-            </button>
+                <span
+                  className={`material-symbols-outlined !text-[clamp(0.88rem,0.8rem+0.22vw,1.08rem)] leading-none ${
+                    voiceState.isLocalSpeaking ? 'animate-pulse' : ''
+                  }`}
+                  aria-hidden="true"
+                >
+                  {voiceState.status === 'mic-denied'
+                    ? 'mic_off'
+                    : micActive
+                    ? voiceState.isLocalSpeaking
+                      ? 'graphic_eq'
+                      : 'mic'
+                    : 'mic_off'}
+                </span>
+                <span>
+                  {voiceState.status === 'mic-denied'
+                    ? 'Enable Mic'
+                    : micActive
+                    ? voiceState.isLocalSpeaking
+                      ? 'Speaking'
+                      : 'Mic On'
+                    : 'Muted'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </footer>
@@ -1594,7 +1682,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
           >
             <div className="text-center flex flex-col gap-1">
               <span className="font-label text-label-sm uppercase tracking-wider text-light-primary dark:text-dark-primary">
-                {formatModeLabel(room.mode)} · Disc Color Draw
+                {formatModeLabel(room.mode)} · {isLocalMatch ? 'Same-Phone 2P' : 'Disc Color Draw'}
               </span>
               <h2
                 id="vs-color-modal-title"
@@ -1605,34 +1693,36 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
             </div>
 
             <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-              {/* Your Card */}
+              {/* Left Card (Bottom player / Player 1) */}
               <div className="rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low p-3 flex flex-col items-center text-center gap-2 border border-light-primary/35 dark:border-dark-primary/35">
                 <PlayerAvatar
-                  src={myPhoto}
-                  name={myName}
+                  src={isLocalMatch ? room.hostPhoto || STITCH_AVATAR_URL : bottomPhoto}
+                  name={isLocalMatch ? room.hostName : bottomName}
                   sizeClass="w-14 h-14"
                   fallbackToStitch
                   className="ring-2 ring-light-primary dark:ring-dark-primary"
                 />
                 <div className="flex flex-col min-w-0 w-full">
                   <span className="font-label text-label-sm text-light-primary dark:text-dark-primary">
-                    YOU
+                    {isLocalMatch ? 'PLAYER 1' : 'YOU'}
                   </span>
-                  <span className="font-title text-title-md truncate">{myName}</span>
+                  <span className="font-title text-title-md truncate">
+                    {isLocalMatch ? room.hostName : bottomName}
+                  </span>
                 </div>
                 <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container shadow-xs">
                   <span
                     className={`w-4 h-4 rounded-full border-2 shrink-0 ${
-                      myColor === 'white'
+                      (isLocalMatch ? hostColor : bottomColor) === 'white'
                         ? 'bg-[#FFFDF8] border-[#B29B7E]'
                         : 'bg-[#1D211F] border-[#585D59]'
                     }`}
                   />
                   <span className="font-label text-label-md font-bold">
-                    {myColor === 'white' ? 'White' : 'Black'}
+                    {(isLocalMatch ? hostColor : bottomColor) === 'white' ? 'White' : 'Black'}
                   </span>
                 </div>
-                {room.currentTurn === myRole && (
+                {(isLocalMatch ? room.currentTurn === 'host' : room.currentTurn === bottomRole) && (
                   <span className="font-label text-[0.72rem] text-light-primary dark:text-dark-primary font-semibold">
                     Breaks First!
                   </span>
@@ -1646,34 +1736,36 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
                 </span>
               </div>
 
-              {/* Opponent Card */}
+              {/* Right Card (Top player / Player 2) */}
               <div className="rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low p-3 flex flex-col items-center text-center gap-2 border border-light-secondary/35 dark:border-dark-secondary/35">
                 <PlayerAvatar
-                  src={oppPhoto}
-                  name={oppName}
+                  src={isLocalMatch ? room.guestPhoto || STITCH_AVATAR_URL : topPhoto}
+                  name={isLocalMatch ? room.guestName : topName}
                   sizeClass="w-14 h-14"
                   fallbackToStitch
                   className="ring-2 ring-light-secondary dark:ring-dark-secondary"
                 />
                 <div className="flex flex-col min-w-0 w-full">
                   <span className="font-label text-label-sm text-light-secondary dark:text-dark-secondary">
-                    OPPONENT
+                    {isLocalMatch ? 'PLAYER 2' : 'OPPONENT'}
                   </span>
-                  <span className="font-title text-title-md truncate">{oppName}</span>
+                  <span className="font-title text-title-md truncate">
+                    {isLocalMatch ? room.guestName : topName}
+                  </span>
                 </div>
                 <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container shadow-xs">
                   <span
                     className={`w-4 h-4 rounded-full border-2 shrink-0 ${
-                      oppColor === 'white'
+                      (isLocalMatch ? guestColor : topColor) === 'white'
                         ? 'bg-[#FFFDF8] border-[#B29B7E]'
                         : 'bg-[#1D211F] border-[#585D59]'
                     }`}
                   />
                   <span className="font-label text-label-md font-bold">
-                    {oppColor === 'white' ? 'White' : 'Black'}
+                    {(isLocalMatch ? guestColor : topColor) === 'white' ? 'White' : 'Black'}
                   </span>
                 </div>
-                {room.currentTurn === oppRole && (
+                {(isLocalMatch ? room.currentTurn === 'guest' : room.currentTurn === topRole) && (
                   <span className="font-label text-[0.72rem] text-light-secondary dark:text-dark-secondary font-semibold">
                     Breaks First!
                   </span>
@@ -1682,16 +1774,22 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
             </div>
 
             <p className="text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              {room.mode === 'freestyle'
+              {isLocalMatch
+                ? room.mode === 'freestyle'
+                  ? `Coin toss complete! ${activeShooterName} breaks first! · Score 120 pts to win.`
+                  : `${room.hostName} (${hostColor === 'white' ? 'White' : 'Black'}) vs ${
+                      room.guestName
+                    } (${guestColor === 'white' ? 'White' : 'Black'}). ${activeShooterName} breaks first!`
+                : room.mode === 'freestyle'
                 ? `Coin toss complete! ${
-                    room.currentTurn === myRole ? 'You break first!' : `${oppName} breaks first.`
+                    room.currentTurn === myRole ? 'You break first!' : `${topName} breaks first.`
                   } · Score 120 pts to win.`
                 : `You have ${
-                    myColor === 'white' ? 'White' : 'Black'
+                    bottomColor === 'white' ? 'White' : 'Black'
                   } discs. ${
                     room.currentTurn === myRole
                       ? 'You won the toss — break first!'
-                      : `${oppName} won the toss and breaks first.`
+                      : `${topName} won the toss and breaks first.`
                   }`}
             </p>
 
@@ -1722,11 +1820,23 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
               </div>
               <div className="flex flex-col gap-1 min-w-0">
                 <h2 id="quit-match-title" className="font-headline text-title-md">
-                  Quit Match?
+                  {isLocalMatch ? 'Exit Offline Match?' : 'Quit Match?'}
                 </h2>
                 <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed">
-                  If you exit now, <strong>{oppName}</strong> will win this match by default and it
-                  will be recorded in match history.
+                  {isLocalMatch ? (
+                    <>
+                      If you exit now,{' '}
+                      <strong>
+                        {activeShooter === 'host' ? room.guestName : room.hostName}
+                      </strong>{' '}
+                      will be awarded the win in your local match history.
+                    </>
+                  ) : (
+                    <>
+                      If you exit now, <strong>{topName}</strong> will win this match by default
+                      and it will be recorded in match history.
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -1755,7 +1865,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
                 }}
                 className="px-4 py-2.5 rounded-md bg-light-error dark:bg-dark-error text-white font-label text-label-md hover:opacity-90 disabled:opacity-60"
               >
-                {forfeiting ? 'Exiting...' : 'Quit & Forfeit'}
+                {forfeiting ? 'Exiting...' : isLocalMatch ? 'Exit Match' : 'Quit & Forfeit'}
               </button>
             </div>
           </div>

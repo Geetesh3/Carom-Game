@@ -188,9 +188,15 @@ class SoundEffects {
     osc.stop(now + 0.09);
   }
 
+  private lastClackVibrateAt = 0;
+
   public playClack(intensity = 0.5) {
     if (intensity > 0.35) {
-      this.vibrate(8);
+      const nowMs = performance.now();
+      if (nowMs - this.lastClackVibrateAt > 70) {
+        this.lastClackVibrateAt = nowMs;
+        this.vibrate(8);
+      }
     }
     const ctx = this.getContext();
     if (!ctx) return;

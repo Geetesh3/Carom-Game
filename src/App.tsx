@@ -979,23 +979,26 @@ function BoardRoomApp() {
     handleToggleMic();
   };
 
-  const handleSendCheer = async (cheerType: CheerType, message: string) => {
-    if (!activeRoom || !user) return;
-    const myRole: PlayerRole = activeRoom.hostUid === user.uid ? 'host' : 'guest';
-    const senderName =
-      myStats?.displayName ||
-      user.displayName ||
-      (myRole === 'host' ? activeRoom.hostName : activeRoom.guestName);
-    const targetName = myRole === 'host' ? activeRoom.guestName : activeRoom.hostName;
-    await sendRoomCheer({
-      roomCode: activeRoom.roomCode,
-      senderUid: user.uid,
-      senderName,
-      targetName,
-      cheerType,
-      message,
-    });
-  };
+  const handleSendCheer = useCallback(
+    async (cheerType: CheerType, message: string) => {
+      if (!activeRoom || !user) return;
+      const myRole: PlayerRole = activeRoom.hostUid === user.uid ? 'host' : 'guest';
+      const senderName =
+        myStats?.displayName ||
+        user.displayName ||
+        (myRole === 'host' ? activeRoom.hostName : activeRoom.guestName);
+      const targetName = myRole === 'host' ? activeRoom.guestName : activeRoom.hostName;
+      await sendRoomCheer({
+        roomCode: activeRoom.roomCode,
+        senderUid: user.uid,
+        senderName,
+        targetName,
+        cheerType,
+        message,
+      });
+    },
+    [activeRoom, myStats?.displayName, user]
+  );
 
   const handlePlayRematch = async () => {
     if (!activeRoom || !user || rematchPending) return;
@@ -1008,7 +1011,7 @@ function BoardRoomApp() {
     }
   };
 
-  const handleBackToLobby = () => {
+  const handleBackToLobby = useCallback(() => {
     setActiveRoomCode(null);
     setActiveRoom(null);
     setHistoryPreviewRoom(null);
@@ -1016,7 +1019,7 @@ function BoardRoomApp() {
     if (user) {
       loadLobbyData(user.uid);
     }
-  };
+  }, [loadLobbyData, user]);
 
   const handleLeaveSetupRoom = async () => {
     if (!activeRoom) {
@@ -1042,7 +1045,7 @@ function BoardRoomApp() {
     }
   };
 
-  const handleForfeitMatch = async () => {
+  const handleForfeitMatch = useCallback(async () => {
     if (!activeRoom || !user) {
       handleBackToLobby();
       return;
@@ -1065,7 +1068,11 @@ function BoardRoomApp() {
     } finally {
       handleBackToLobby();
     }
-  };
+  }, [activeRoom, handleBackToLobby, user]);
+
+  const handleOpenRules = useCallback(() => {
+    setRulesOpen(true);
+  }, []);
 
   const handleInspectMatchVictory = (m: MatchRecord) => {
     const preview: RoomDocument = {
@@ -1171,7 +1178,7 @@ function BoardRoomApp() {
           onToggleMic={handleToggleMic}
           onToggleSpeaker={handleToggleSpeaker}
           onSendCheer={handleSendCheer}
-          onOpenRules={() => setRulesOpen(true)}
+          onOpenRules={handleOpenRules}
           onForfeitMatch={handleForfeitMatch}
         />
       );

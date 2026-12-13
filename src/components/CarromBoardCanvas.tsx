@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import {
   BASELINE_GUEST_Y,
@@ -12,18 +12,18 @@ import {
   createSimBodies,
   evaluateTurnOutcome,
   findNearestValidStrikerX,
-  FRAME_WIDTH,
-  INNER_MAX,
-  INNER_MIN,
   isStrikerPositionValid,
-  PIECE_RADIUS,
-  POCKETS,
-  POCKET_RADIUS,
   stepPhysicsFrame,
-  STRIKER_RADIUS,
   type SimBody,
   type TurnResolution,
 } from '../engine/carromPhysics';
+import {
+  BOARD_THEMES,
+  createBoardCacheCanvas,
+  createDiscSpriteSet,
+  drawCarromBoardFrame,
+  type DiscSpriteSet,
+} from '../engine/carromCanvasRenderer';
 import type { WebRTCVoiceState } from '../hooks/useWebRTCVoice';
 import { db } from '../lib/firebase';
 import { soundFX } from '../lib/sound';
@@ -67,39 +67,6 @@ function normalizeAngle(rad: number): number {
   return a;
 }
 
-const BOARD_THEMES: Record<
-  BoardStyle,
-  {
-    woodUrl: string;
-    frame: string;
-    stroke: string;
-    dotFill: string;
-    ringFill: string;
-  }
-> = {
-  classic: {
-    woodUrl: 'url(#wood-classic)',
-    frame: '#4A2C1D',
-    stroke: '#7A4426',
-    dotFill: '#C42B3B',
-    ringFill: '#005235',
-  },
-  emerald: {
-    woodUrl: 'url(#wood-emerald)',
-    frame: '#005235',
-    stroke: '#1A6B4A',
-    dotFill: '#1A6B4A',
-    ringFill: '#1A6B4A',
-  },
-  royal: {
-    woodUrl: 'url(#wood-royal)',
-    frame: '#432859',
-    stroke: '#5E3A78',
-    dotFill: '#D4892A',
-    ringFill: '#5E3A78',
-  },
-};
-
 const QUICK_EMOJIS = [
   { emoji: '👏', label: 'Well played!' },
   { emoji: '🔥', label: 'Nice shot!' },
@@ -113,7 +80,7 @@ const QUICK_EMOJIS = [
   { emoji: '🥳', label: 'Let’s go!' },
 ] as const;
 
-export function CarromBoardCanvas({
+export const CarromBoardCanvas = memo(function CarromBoardCanvas({
   room,
   myUid,
   myRole,
@@ -128,7 +95,13 @@ export function CarromBoardCanvas({
   onOpenRules,
   onForfeitMatch,
 }: CarromBoardCanvasProps) {
-  const svgRef = useRef<SVGSVGElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const boardCacheRef = useRef<HTMLCanvasElement | null>(null);
+  const spritesRef = useRef<DiscSpriteSet | null>(null);
+  const cachedBoardStyleRef = useRef<BoardStyle | null>(null);
+  const cachedDiscStyleRef = useRef<DiscStyle | null>(null);
+  const drawRafRef = useRef<number | null>(null);
+
   const simBodiesRef = useRef<SimBody[] | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const aiTimeoutRef = useRef<number | null>(null);
@@ -147,46 +120,37 @@ export function CarromBoardCanvas({
     isAiming: boolean;
   } | null>(null);
 
-  const strikerGroupRef = useRef<SVGGElement | null>(null);
-  const pieceNodeMapRef = useRef<Map<string, SVGGElement>>(new Map());
-  const aimCancelRingRef = useRef<SVGCircleElement | null>(null);
-  const aimActiveGroupRef = useRef<SVGGElement | null>(null);
-  const powerRingRef = useRef<SVGCircleElement | null>(null);
-  const tailLineRef = useRef<SVGLineElement | null>(null);
-  const trajLineRef = useRef<SVGLineElement | null>(null);
-  const forceArrowRef = useRef<SVGGElement | null>(null);
+  const sliderInputRef = useRef<HTMLInputElement | null>(null);
   const powerReadoutRef = useRef<HTMLSpanElement | null>(null);
+  const footerTimerTextRef = useRef<HTMLSpanElement | null>(null);
+  const oppTimerBadgeRef = useRef<HTMLSpanElement | null>(null);
+
   const aimDraftRef = useRef<{
     angleRad: number;
     powerPct: number;
     dragging: boolean;
   }>({ angleRad: 0, powerPct: 0, dragging: false });
+  const oppAimRef = useRef<{
+    angleRad: number;
+    powerPct: number;
+    dragging: boolean;
+  }>({ angleRad: 0, powerPct: 0, dragging: false });
+  const oppActionLabelRef = useRef('');
+  const shotSecondsRef = useRef(15);
+
   const strikerPosRef = useRef<{ x: number; y: number }>({
     x: CENTER_X,
     y: myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y,
   });
+  const piecesRef = useRef<BoardPiece[]>(room.boardState);
+  const isAnimatingRef = useRef(false);
 
   const CANCEL_PULL_DIST = 20;
   const MAX_PULL_DIST = 140;
 
   const [renderPieces, setRenderPieces] = useState<BoardPiece[]>(room.boardState);
-  const [strikerPos, setStrikerPos] = useState<{ x: number; y: number }>(() => ({
-    x: CENTER_X,
-    y: myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y,
-  }));
-  const [sliderX, setSliderX] = useState(CENTER_X);
-  const [oppAimView, setOppAimView] = useState<{
-    angleRad: number;
-    powerPct: number;
-    dragging: boolean;
-  }>({
-    angleRad: 0,
-    powerPct: 0,
-    dragging: false,
-  });
-  const [oppActionLabel, setOppActionLabel] = useState('');
   const [isAnimating, setIsAnimating] = useState(false);
-  const [shotSeconds, setShotSeconds] = useState(15);
+  const [lowTimeSec, setLowTimeSec] = useState<number | null>(null);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [forfeiting, setForfeiting] = useState(false);
   const [showVsModal, setShowVsModal] = useState(false);
@@ -225,6 +189,126 @@ export function CarromBoardCanvas({
   const theme = BOARD_THEMES[boardStyle] || BOARD_THEMES.classic;
   const flipForGuest = myRole === 'guest';
 
+  const dpr = useMemo(
+    () => (typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2.5) : 1),
+    []
+  );
+
+  const roomRef = useRef(room);
+  roomRef.current = room;
+  const onCommitShotRef = useRef(onCommitShot);
+  onCommitShotRef.current = onCommitShot;
+  const isMyTurnRef = useRef(isMyTurn);
+  isMyTurnRef.current = isMyTurn;
+
+  const syncTimerAndOppDom = useCallback(() => {
+    const secStr = `0:${String(shotSecondsRef.current).padStart(2, '0')}`;
+    if (footerTimerTextRef.current) {
+      footerTimerTextRef.current.textContent = secStr;
+    }
+    if (oppTimerBadgeRef.current) {
+      const label = oppActionLabelRef.current;
+      oppTimerBadgeRef.current.textContent = label ? `${label} · ${secStr}` : secStr;
+    }
+  }, []);
+
+  const syncPowerReadoutDom = useCallback(() => {
+    const el = powerReadoutRef.current;
+    if (!el) return;
+    if (isMyTurnRef.current && !isAnimatingRef.current) {
+      if (!aimDraftRef.current.dragging) {
+        el.textContent = '0%';
+      } else if (aimDraftRef.current.powerPct < 8) {
+        el.textContent = 'Cancel';
+      } else {
+        el.textContent = `${Math.round(aimDraftRef.current.powerPct)}%`;
+      }
+    } else if (!isMyTurnRef.current && !isAnimatingRef.current && oppAimRef.current.dragging) {
+      el.textContent = `${Math.round(oppAimRef.current.powerPct)}%`;
+    } else {
+      el.textContent = '0%';
+    }
+  }, []);
+
+  const syncSliderDom = useCallback(
+    (physX: number) => {
+      if (sliderInputRef.current) {
+        sliderInputRef.current.value = String(flipForGuest ? BOARD_SIZE - physX : physX);
+      }
+    },
+    [flipForGuest]
+  );
+
+  const ensureCanvasCaches = useCallback(() => {
+    if (!boardCacheRef.current || cachedBoardStyleRef.current !== boardStyle) {
+      boardCacheRef.current = createBoardCacheCanvas(boardStyle, dpr);
+      cachedBoardStyleRef.current = boardStyle;
+    }
+    if (!spritesRef.current || cachedDiscStyleRef.current !== discStyle) {
+      spritesRef.current = createDiscSpriteSet(discStyle, dpr);
+      cachedDiscStyleRef.current = discStyle;
+    }
+  }, [boardStyle, discStyle, dpr]);
+
+  const drawCurrentFrame = useCallback(() => {
+    if (isAnimatingRef.current) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ensureCanvasCaches();
+    const boardCache = boardCacheRef.current;
+    const sprites = spritesRef.current;
+    if (!boardCache || !sprites) return;
+
+    const myTurnActive = isMyTurnRef.current;
+    const aim = myTurnActive
+      ? {
+          dragging: aimDraftRef.current.dragging,
+          angleRad: aimDraftRef.current.angleRad,
+          powerPct: aimDraftRef.current.powerPct,
+          isOpponent: false,
+        }
+      : oppAimRef.current.dragging
+      ? {
+          dragging: true,
+          angleRad: oppAimRef.current.angleRad,
+          powerPct: oppAimRef.current.powerPct,
+          isOpponent: true,
+        }
+      : { dragging: false, angleRad: 0, powerPct: 0, isOpponent: false };
+
+    drawCarromBoardFrame({
+      ctx,
+      dpr,
+      boardCache,
+      sprites,
+      theme,
+      pieces: piecesRef.current,
+      striker: strikerPosRef.current,
+      showStrikerHalo: myTurnActive,
+      aim,
+      flipForGuest,
+      cancelPullDist: CANCEL_PULL_DIST,
+    });
+  }, [dpr, ensureCanvasCaches, flipForGuest, theme]);
+
+  const scheduleDraw = useCallback(() => {
+    if (drawRafRef.current !== null || isAnimatingRef.current) return;
+    drawRafRef.current = requestAnimationFrame(() => {
+      drawRafRef.current = null;
+      drawCurrentFrame();
+    });
+  }, [drawCurrentFrame]);
+
+  // Keep canvas painted on mount & theme/turn changes
+  useEffect(() => {
+    syncTimerAndOppDom();
+    syncPowerReadoutDom();
+    drawCurrentFrame();
+  }, [drawCurrentFrame, isMyTurn, isAnimating, syncPowerReadoutDom, syncTimerAndOppDom]);
+
   // Sync board pieces and reset striker when room turn/state updates
   useEffect(() => {
     if (
@@ -235,6 +319,7 @@ export function CarromBoardCanvas({
     }
 
     if (!isAnimating && waitingServerTurnRef.current === null) {
+      piecesRef.current = room.boardState;
       setRenderPieces(room.boardState);
       const activeBaselineY =
         room.currentTurn === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
@@ -245,16 +330,25 @@ export function CarromBoardCanvas({
       );
       const nextStriker = { x: validX, y: activeBaselineY };
       strikerPosRef.current = nextStriker;
-      setStrikerPos(nextStriker);
-      setSliderX(validX);
-      if (strikerGroupRef.current) {
-        strikerGroupRef.current.style.display = '';
-      }
-      setShotSeconds(15);
-      setOppAimView({ angleRad: 0, powerPct: 0, dragging: false });
-      setOppActionLabel('');
+      syncSliderDom(validX);
+      shotSecondsRef.current = 15;
+      setLowTimeSec(null);
+      oppAimRef.current = { angleRad: 0, powerPct: 0, dragging: false };
+      oppActionLabelRef.current = '';
+      syncTimerAndOppDom();
+      syncPowerReadoutDom();
+      scheduleDraw();
     }
-  }, [room.boardState, room.currentTurn, room.turnCount, isAnimating]);
+  }, [
+    room.boardState,
+    room.currentTurn,
+    room.turnCount,
+    isAnimating,
+    scheduleDraw,
+    syncPowerReadoutDom,
+    syncSliderDom,
+    syncTimerAndOppDom,
+  ]);
 
   // Persist user's assigned color on turn 0 so every New Game changes color, and show V/S pop-up
   useEffect(() => {
@@ -420,7 +514,7 @@ export function CarromBoardCanvas({
     [isMyTurn, myRole, myUid, room.opponentType, room.roomCode, room.turnCount]
   );
 
-  // Zero-rerender fixed-timestep interpolated physics loop for buttery-smooth 60/120fps gameplay
+  // Zero-rerender fixed-timestep interpolated canvas physics loop for buttery-smooth 60/120fps gameplay
   const launchPhysicsShot = useCallback(
     (
       shooterRole: PlayerRole,
@@ -430,25 +524,56 @@ export function CarromBoardCanvas({
       vy: number,
       commitResult = true
     ) => {
-      if (isAnimating || (commitResult && committingRef.current)) return;
+      if (isAnimatingRef.current || (commitResult && committingRef.current)) return;
       const speed = Math.hypot(vx, vy);
       if (speed < 0.8) return;
 
-      const bodies = createSimBodies(room.boardState, sx, sy, vx, vy);
+      const currentRoom = roomRef.current;
+      const bodies = createSimBodies(currentRoom.boardState, sx, sy, vx, vy);
       simBodiesRef.current = bodies;
-      setOppAimView({ angleRad: 0, powerPct: 0, dragging: false });
+      oppAimRef.current = { angleRad: 0, powerPct: 0, dragging: false };
       if (!commitResult) {
-        setOppActionLabel('Shot in play');
+        oppActionLabelRef.current = 'Shot in play';
+        syncTimerAndOppDom();
       }
-      setIsAnimating(true);
-      soundFX.playStrike(Math.min(1, speed / 24));
 
-      const turnAtLaunch = room.turnCount;
+      if (drawRafRef.current !== null) {
+        cancelAnimationFrame(drawRafRef.current);
+        drawRafRef.current = null;
+      }
+
+      isAnimatingRef.current = true;
+      setIsAnimating(true);
+      syncPowerReadoutDom();
+      soundFX.playStrike(Math.min(1, speed / 24));
+      ensureCanvasCaches();
+
+      const turnAtLaunch = currentRoom.turnCount;
       const FIXED_STEP_MS = 1000 / 60;
       let lastTime = performance.now();
       let accumulator = 0;
-      let prevPos = bodies.map((b) => ({ x: b.x, y: b.y }));
+      const prevPos = bodies.map((b) => ({ x: b.x, y: b.y }));
       let stillMoving = true;
+
+      // Pre-allocate draw arrays once per shot so every frame produces zero GC pressure
+      const pieceIndices: number[] = [];
+      let strikerIndex = -1;
+      for (let i = 0; i < bodies.length; i++) {
+        if (bodies[i].id === 'striker') strikerIndex = i;
+        else pieceIndices.push(i);
+      }
+      const drawPieces = pieceIndices.map((idx) => ({
+        type: bodies[idx].type as BoardPiece['type'],
+        x: bodies[idx].x,
+        y: bodies[idx].y,
+        pocketed: bodies[idx].pocketed,
+      }));
+      const drawStriker = {
+        x: strikerIndex >= 0 ? bodies[strikerIndex].x : sx,
+        y: strikerIndex >= 0 ? bodies[strikerIndex].y : sy,
+        pocketed: false,
+      };
+      const noAim = { dragging: false, angleRad: 0, powerPct: 0, isOpponent: false };
 
       const step = (now: number) => {
         const currentBodies = simBodiesRef.current;
@@ -490,26 +615,38 @@ export function CarromBoardCanvas({
 
         const alpha = stillMoving ? Math.min(1, accumulator / FIXED_STEP_MS) : 1;
 
-        for (let i = 0; i < currentBodies.length; i++) {
-          const b = currentBodies[i];
-          const px = prevPos[i].x + (b.x - prevPos[i].x) * alpha;
-          const py = prevPos[i].y + (b.y - prevPos[i].y) * alpha;
-          const vxDraw = flipForGuest ? BOARD_SIZE - px : px;
-          const vyDraw = flipForGuest ? BOARD_SIZE - py : py;
+        for (let k = 0; k < pieceIndices.length; k++) {
+          const idx = pieceIndices[k];
+          const b = currentBodies[idx];
+          drawPieces[k].x = prevPos[idx].x + (b.x - prevPos[idx].x) * alpha;
+          drawPieces[k].y = prevPos[idx].y + (b.y - prevPos[idx].y) * alpha;
+          drawPieces[k].pocketed = b.pocketed;
+        }
+        if (strikerIndex >= 0) {
+          const sb = currentBodies[strikerIndex];
+          drawStriker.x = prevPos[strikerIndex].x + (sb.x - prevPos[strikerIndex].x) * alpha;
+          drawStriker.y = prevPos[strikerIndex].y + (sb.y - prevPos[strikerIndex].y) * alpha;
+          drawStriker.pocketed = sb.pocketed;
+        }
 
-          if (b.id === 'striker') {
-            const sNode = strikerGroupRef.current;
-            if (sNode) {
-              sNode.setAttribute('transform', `translate(${vxDraw}, ${vyDraw})`);
-              sNode.style.display = b.pocketed ? 'none' : '';
-            }
-          } else {
-            const pNode = pieceNodeMapRef.current.get(b.id);
-            if (pNode) {
-              pNode.setAttribute('transform', `translate(${vxDraw}, ${vyDraw})`);
-              pNode.style.display = b.pocketed ? 'none' : '';
-            }
-          }
+        const canvas = canvasRef.current;
+        const ctx = canvas?.getContext('2d');
+        const boardCache = boardCacheRef.current;
+        const sprites = spritesRef.current;
+        if (ctx && boardCache && sprites) {
+          drawCarromBoardFrame({
+            ctx,
+            dpr,
+            boardCache,
+            sprites,
+            theme,
+            pieces: drawPieces,
+            striker: drawStriker,
+            showStrikerHalo: false,
+            aim: noAim,
+            flipForGuest,
+            cancelPullDist: CANCEL_PULL_DIST,
+          });
         }
 
         if (stillMoving) {
@@ -517,24 +654,26 @@ export function CarromBoardCanvas({
         } else {
           animFrameRef.current = null;
           simBodiesRef.current = null;
+          isAnimatingRef.current = false;
 
-          const finalStriker = currentBodies.find((b) => b.id === 'striker');
-          if (finalStriker) {
-            const nextStriker = { x: finalStriker.x, y: finalStriker.y };
-            strikerPosRef.current = nextStriker;
-            setStrikerPos(nextStriker);
+          if (strikerIndex >= 0) {
+            const sb = currentBodies[strikerIndex];
+            strikerPosRef.current = { x: sb.x, y: sb.y };
+            syncSliderDom(sb.x);
           }
-          setRenderPieces(
-            currentBodies
-              .filter((b) => b.type !== 'striker')
-              .map((b) => ({
-                id: b.id,
-                type: b.type as BoardPiece['type'],
-                x: b.x,
-                y: b.y,
-                pocketed: b.pocketed,
-              }))
-          );
+
+          const finalPieces: BoardPiece[] = pieceIndices.map((idx) => {
+            const b = currentBodies[idx];
+            return {
+              id: b.id,
+              type: b.type as BoardPiece['type'],
+              x: b.x,
+              y: b.y,
+              pocketed: b.pocketed,
+            };
+          });
+          piecesRef.current = finalPieces;
+          setRenderPieces(finalPieces);
 
           if (!commitResult) {
             waitingServerTurnRef.current = turnAtLaunch;
@@ -547,22 +686,23 @@ export function CarromBoardCanvas({
             return;
           }
 
+          const latestRoom = roomRef.current;
           const resolution = evaluateTurnOutcome({
             shooter: shooterRole,
             hostColor,
-            hostName: room.hostName,
-            guestName: room.guestName,
-            prevPieces: room.boardState,
+            hostName: latestRoom.hostName,
+            guestName: latestRoom.guestName,
+            prevPieces: latestRoom.boardState,
             afterBodies: currentBodies,
-            prevQueenStatus: room.queenStatus,
-            mode: room.mode,
-            prevHostScore: room.hostScore,
-            prevGuestScore: room.guestScore,
+            prevQueenStatus: latestRoom.queenStatus,
+            mode: latestRoom.mode,
+            prevHostScore: latestRoom.hostScore,
+            prevGuestScore: latestRoom.guestScore,
           });
 
           setIsAnimating(false);
           committingRef.current = true;
-          onCommitShot(resolution).finally(() => {
+          onCommitShotRef.current(resolution).finally(() => {
             committingRef.current = false;
           });
         }
@@ -570,8 +710,20 @@ export function CarromBoardCanvas({
 
       animFrameRef.current = requestAnimationFrame(step);
     },
-    [flipForGuest, hostColor, isAnimating, onCommitShot, room]
+    [
+      dpr,
+      ensureCanvasCaches,
+      flipForGuest,
+      hostColor,
+      syncPowerReadoutDom,
+      syncSliderDom,
+      syncTimerAndOppDom,
+      theme,
+    ]
   );
+
+  const launchPhysicsShotRef = useRef(launchPhysicsShot);
+  launchPhysicsShotRef.current = launchPhysicsShot;
 
   // Lock viewport scroll while playing screen is mounted
   useEffect(() => {
@@ -586,6 +738,7 @@ export function CarromBoardCanvas({
   // Clean up animation frame & timers on unmount
   useEffect(() => {
     return () => {
+      if (drawRafRef.current !== null) cancelAnimationFrame(drawRafRef.current);
       if (animFrameRef.current !== null) cancelAnimationFrame(animFrameRef.current);
       if (aiTimeoutRef.current !== null) clearTimeout(aiTimeoutRef.current);
       if (aiAimTimeoutRef.current !== null) clearTimeout(aiAimTimeoutRef.current);
@@ -594,9 +747,9 @@ export function CarromBoardCanvas({
   }, []);
 
   // Real-time PvP listener for opponent's striker sliding, aiming arrow, and shot trigger
+  // Stays continuously subscribed across turns without teardown/resubscribe churn
   useEffect(() => {
     if (room.opponentType !== 'pvp' || room.status !== 'playing') return;
-    const oppRole: PlayerRole = myRole === 'host' ? 'guest' : 'host';
 
     const unsub = onSnapshot(
       doc(db, 'rooms', room.roomCode, 'live', 'turn'),
@@ -605,19 +758,20 @@ export function CarromBoardCanvas({
         const live = snap.data() as RoomLiveTurn;
         shotSeqRef.current = Math.max(shotSeqRef.current, live.shotSeq || 0);
 
-        // Only mirror when it is opponent's turn
-        if (room.currentTurn !== oppRole || live.actorRole !== oppRole) return;
+        const currentRoom = roomRef.current;
+        if (currentRoom.currentTurn !== oppRole || live.actorRole !== oppRole) return;
 
         // Check for live shot launch trigger
         if (
           live.shotSeq > lastPlayedOppSeqRef.current &&
-          live.shotTurnCount === room.turnCount &&
-          !isAnimating &&
+          live.shotTurnCount === currentRoom.turnCount &&
+          !isAnimatingRef.current &&
           Math.hypot(live.shotVx, live.shotVy) >= 0.8
         ) {
           lastPlayedOppSeqRef.current = live.shotSeq;
-          setStrikerPos({ x: live.shotStrikerX, y: live.shotStrikerY });
-          launchPhysicsShot(
+          strikerPosRef.current = { x: live.shotStrikerX, y: live.shotStrikerY };
+          syncSliderDom(live.shotStrikerX);
+          launchPhysicsShotRef.current(
             oppRole,
             live.shotStrikerX,
             live.shotStrikerY,
@@ -628,22 +782,29 @@ export function CarromBoardCanvas({
           return;
         }
 
-        if (live.turnCount === room.turnCount && !isAnimating && waitingServerTurnRef.current === null) {
+        if (
+          live.turnCount === currentRoom.turnCount &&
+          !isAnimatingRef.current &&
+          waitingServerTurnRef.current === null
+        ) {
           const oppBaselineY = oppRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
-          setStrikerPos({ x: live.strikerX, y: oppBaselineY });
+          strikerPosRef.current = { x: live.strikerX, y: oppBaselineY };
+          syncSliderDom(live.strikerX);
           const viewAngle = flipForGuest
             ? normalizeAngle(live.aimAngleRad - Math.PI)
             : live.aimAngleRad;
-          setOppAimView({
+          oppAimRef.current = {
             angleRad: viewAngle,
             powerPct: live.aimPowerPct,
             dragging: live.isAiming,
-          });
-          if (live.isAiming && live.aimPowerPct >= 8) {
-            setOppActionLabel(`Aiming · ${live.aimPowerPct}%`);
-          } else {
-            setOppActionLabel('Positioning striker');
-          }
+          };
+          oppActionLabelRef.current =
+            live.isAiming && live.aimPowerPct >= 8
+              ? `Aiming · ${live.aimPowerPct}%`
+              : 'Positioning striker';
+          syncTimerAndOppDom();
+          syncPowerReadoutDom();
+          scheduleDraw();
         }
       },
       () => {}
@@ -652,14 +813,14 @@ export function CarromBoardCanvas({
     return unsub;
   }, [
     flipForGuest,
-    isAnimating,
-    launchPhysicsShot,
-    myRole,
-    room.currentTurn,
+    oppRole,
     room.opponentType,
     room.roomCode,
     room.status,
-    room.turnCount,
+    scheduleDraw,
+    syncPowerReadoutDom,
+    syncSliderDom,
+    syncTimerAndOppDom,
   ]);
 
   // Trigger Tara AI shot with live pre-aiming preview when it's guest's turn in bot mode
@@ -672,25 +833,37 @@ export function CarromBoardCanvas({
       !committingRef.current
     ) {
       aiTimeoutRef.current = window.setTimeout(() => {
+        const currentRoom = roomRef.current;
         const shot = computeAiShot(
-          room.boardState,
-          room.queenStatus,
-          room.mode,
+          currentRoom.boardState,
+          currentRoom.queenStatus,
+          currentRoom.mode,
           guestColor
         );
-        setStrikerPos({ x: shot.strikerX, y: shot.strikerY });
+        strikerPosRef.current = { x: shot.strikerX, y: shot.strikerY };
+        syncSliderDom(shot.strikerX);
         const speed = Math.hypot(shot.vx, shot.vy);
         const powerPct = Math.min(100, Math.max(22, Math.round((speed / 25) * 100)));
         const physAngle = Math.atan2(shot.vx, -shot.vy);
         const viewAngle = flipForGuest
           ? normalizeAngle(physAngle - Math.PI)
           : physAngle;
-        setOppAimView({ angleRad: viewAngle, powerPct, dragging: true });
-        setOppActionLabel(`Aiming · ${powerPct}%`);
+        oppAimRef.current = { angleRad: viewAngle, powerPct, dragging: true };
+        oppActionLabelRef.current = `Aiming · ${powerPct}%`;
+        syncTimerAndOppDom();
+        syncPowerReadoutDom();
+        scheduleDraw();
 
         aiAimTimeoutRef.current = window.setTimeout(() => {
-          setOppAimView({ angleRad: 0, powerPct: 0, dragging: false });
-          launchPhysicsShot('guest', shot.strikerX, shot.strikerY, shot.vx, shot.vy, true);
+          oppAimRef.current = { angleRad: 0, powerPct: 0, dragging: false };
+          launchPhysicsShotRef.current(
+            'guest',
+            shot.strikerX,
+            shot.strikerY,
+            shot.vx,
+            shot.vy,
+            true
+          );
         }, 520);
       }, 750);
 
@@ -706,162 +879,94 @@ export function CarromBoardCanvas({
     room.opponentType,
     room.currentTurn,
     room.turnCount,
-    room.boardState,
-    room.queenStatus,
-    room.mode,
     isAnimating,
-    launchPhysicsShot,
+    scheduleDraw,
+    syncPowerReadoutDom,
+    syncSliderDom,
+    syncTimerAndOppDom,
   ]);
 
   // Play crisp audio/haptic tick when shot time is running low (<= 5s)
   useEffect(() => {
     if (room.status !== 'playing' || isAnimating || showVsModal) return;
-    if (shotSeconds >= 1 && shotSeconds <= 5) {
-      if (isMyTurn || shotSeconds <= 3) {
-        soundFX.playCountdownTick(isMyTurn && shotSeconds <= 2);
+    if (lowTimeSec !== null && lowTimeSec >= 1 && lowTimeSec <= 5) {
+      if (isMyTurn || lowTimeSec <= 3) {
+        soundFX.playCountdownTick(isMyTurn && lowTimeSec <= 2);
       }
     }
-  }, [shotSeconds, room.status, isAnimating, showVsModal, isMyTurn]);
+  }, [lowTimeSec, room.status, isAnimating, showVsModal, isMyTurn]);
 
-  // 15-second shot countdown timer (paused briefly while V/S notice modal is displayed)
+  // 15-second shot countdown timer (updates DOM directly for 15..6s; zero React re-renders!)
   useEffect(() => {
     if (room.status !== 'playing' || isAnimating || showVsModal) return;
     const id = window.setInterval(() => {
-      setShotSeconds((prev) => {
-        if (prev <= 1) {
-          // On local player's timeout, pass turn safely
-          if (isMyTurn && !committingRef.current) {
-            soundFX.playFoul();
-            const simBodies = createSimBodies(
-              room.boardState,
-              strikerPos.x,
-              strikerPos.y,
-              0,
-              0
-            );
-            const resolution = evaluateTurnOutcome({
-              shooter: myRole,
-              hostColor,
-              hostName: room.hostName,
-              guestName: room.guestName,
-              prevPieces: room.boardState,
-              afterBodies: simBodies,
-              prevQueenStatus: room.queenStatus,
-              mode: room.mode,
-              prevHostScore: room.hostScore,
-              prevGuestScore: room.guestScore,
-            });
-            resolution.summary = `${
-              myRole === 'host' ? room.hostName : room.guestName
-            } timed out — turn passes`;
-            committingRef.current = true;
-            onCommitShot(resolution).finally(() => {
-              committingRef.current = false;
-            });
-          }
-          return 15;
+      const prev = shotSecondsRef.current;
+      if (prev <= 1) {
+        shotSecondsRef.current = 15;
+        setLowTimeSec(null);
+        syncTimerAndOppDom();
+
+        if (isMyTurnRef.current && !committingRef.current) {
+          soundFX.playFoul();
+          const currentRoom = roomRef.current;
+          const sPos = strikerPosRef.current;
+          const simBodies = createSimBodies(
+            currentRoom.boardState,
+            sPos.x,
+            sPos.y,
+            0,
+            0
+          );
+          const resolution = evaluateTurnOutcome({
+            shooter: myRole,
+            hostColor,
+            hostName: currentRoom.hostName,
+            guestName: currentRoom.guestName,
+            prevPieces: currentRoom.boardState,
+            afterBodies: simBodies,
+            prevQueenStatus: currentRoom.queenStatus,
+            mode: currentRoom.mode,
+            prevHostScore: currentRoom.hostScore,
+            prevGuestScore: currentRoom.guestScore,
+          });
+          resolution.summary = `${
+            myRole === 'host' ? currentRoom.hostName : currentRoom.guestName
+          } timed out — turn passes`;
+          committingRef.current = true;
+          onCommitShotRef.current(resolution).finally(() => {
+            committingRef.current = false;
+          });
         }
-        return prev - 1;
-      });
+        return;
+      }
+
+      const next = prev - 1;
+      shotSecondsRef.current = next;
+      syncTimerAndOppDom();
+      if (next <= 5) {
+        setLowTimeSec(next);
+      } else {
+        setLowTimeSec((curr) => (curr === null ? null : null));
+      }
     }, 1000);
     return () => clearInterval(id);
-  }, [
-    room.status,
-    room.boardState,
-    room.queenStatus,
-    room.mode,
-    room.hostName,
-    room.guestName,
-    room.hostScore,
-    room.guestScore,
-    hostColor,
-    isAnimating,
-    showVsModal,
-    isMyTurn,
-    myRole,
-    strikerPos.x,
-    strikerPos.y,
-    onCommitShot,
-  ]);
-
-  const syncAimOverlayDom = useCallback(
-    (svX: number, svY: number, angleRad: number, powerPct: number, dragging: boolean) => {
-      const cancelRing = aimCancelRingRef.current;
-      const activeGroup = aimActiveGroupRef.current;
-      const powerText = powerReadoutRef.current;
-
-      if (!dragging) {
-        if (cancelRing) cancelRing.style.display = 'none';
-        if (activeGroup) activeGroup.style.display = 'none';
-        if (powerText) powerText.textContent = '0%';
-        return;
-      }
-
-      if (powerPct < 8) {
-        if (cancelRing) {
-          cancelRing.setAttribute('cx', String(svX));
-          cancelRing.setAttribute('cy', String(svY));
-          cancelRing.style.display = '';
-        }
-        if (activeGroup) activeGroup.style.display = 'none';
-        if (powerText) powerText.textContent = 'Cancel';
-        return;
-      }
-
-      if (cancelRing) cancelRing.style.display = 'none';
-      if (activeGroup) activeGroup.style.display = '';
-
-      const pRingRadius = 46 + (powerPct / 100) * 74;
-      const tLen = 26 + (powerPct / 100) * 60;
-      const trLen = 140 + (powerPct / 100) * 195;
-      const aDeg = (angleRad * 180) / Math.PI;
-      const aScale = 0.78 + (powerPct / 100) * 0.56;
-      const sinA = Math.sin(angleRad);
-      const cosA = Math.cos(angleRad);
-
-      if (powerRingRef.current) {
-        powerRingRef.current.setAttribute('cx', String(svX));
-        powerRingRef.current.setAttribute('cy', String(svY));
-        powerRingRef.current.setAttribute('r', String(pRingRadius));
-      }
-      if (tailLineRef.current) {
-        tailLineRef.current.setAttribute('x1', String(svX));
-        tailLineRef.current.setAttribute('y1', String(svY));
-        tailLineRef.current.setAttribute('x2', String(svX - sinA * tLen));
-        tailLineRef.current.setAttribute('y2', String(svY + cosA * tLen));
-      }
-      if (trajLineRef.current) {
-        trajLineRef.current.setAttribute('x1', String(svX));
-        trajLineRef.current.setAttribute('y1', String(svY));
-        trajLineRef.current.setAttribute('x2', String(svX + sinA * trLen));
-        trajLineRef.current.setAttribute('y2', String(svY - cosA * trLen));
-      }
-      if (forceArrowRef.current) {
-        forceArrowRef.current.setAttribute(
-          'transform',
-          `translate(${svX}, ${svY}) rotate(${aDeg.toFixed(1)}) scale(1, ${aScale.toFixed(2)})`
-        );
-      }
-      if (powerText) {
-        powerText.textContent = `${Math.round(powerPct)}%`;
-      }
-    },
-    []
-  );
+  }, [room.status, isAnimating, showVsModal, hostColor, myRole, syncTimerAndOppDom]);
 
   useEffect(() => {
     if (!isMyTurn || isAnimating) {
       if (aimDraftRef.current.dragging) {
         aimDraftRef.current = { angleRad: 0, powerPct: 0, dragging: false };
       }
-      syncAimOverlayDom(0, 0, 0, 0, false);
+      syncPowerReadoutDom();
+      scheduleDraw();
     }
-  }, [isMyTurn, isAnimating, syncAimOverlayDom]);
+  }, [isMyTurn, isAnimating, scheduleDraw, syncPowerReadoutDom]);
 
-  const getSvgViewPoint = (clientX: number, clientY: number) => {
-    const svg = svgRef.current;
-    if (!svg) return { x: CENTER_X, y: CENTER_Y };
-    const rect = svg.getBoundingClientRect();
+  const getCanvasViewPoint = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: CENTER_X, y: CENTER_Y };
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return { x: CENTER_X, y: CENTER_Y };
     return {
       x: ((clientX - rect.left) / rect.width) * BOARD_SIZE,
       y: ((clientY - rect.top) / rect.height) * BOARD_SIZE,
@@ -869,18 +974,17 @@ export function CarromBoardCanvas({
   };
 
   const handleSliderChange = (nextViewX: number) => {
-    if (!isMyTurn || isAnimating) return;
+    if (!isMyTurnRef.current || isAnimatingRef.current) return;
     const baselineY = myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
     const physX = flipForGuest ? BOARD_SIZE - nextViewX : nextViewX;
-    const validPhysX = findNearestValidStrikerX(physX, baselineY, room.boardState);
-    const nextPos = { x: validPhysX, y: baselineY };
-    strikerPosRef.current = nextPos;
-    const sv = toView(validPhysX, baselineY);
-    if (strikerGroupRef.current) {
-      strikerGroupRef.current.setAttribute('transform', `translate(${sv.x}, ${sv.y})`);
-    }
-    setStrikerPos(nextPos);
-    setSliderX(sv.x);
+    const validPhysX = findNearestValidStrikerX(
+      physX,
+      baselineY,
+      roomRef.current.boardState
+    );
+    strikerPosRef.current = { x: validPhysX, y: baselineY };
+    syncSliderDom(validPhysX);
+    scheduleDraw();
     queueLiveTurnBroadcast({
       strikerX: validPhysX,
       physAngleRad: 0,
@@ -889,9 +993,9 @@ export function CarromBoardCanvas({
     });
   };
 
-  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!isMyTurn || isAnimating) return;
-    const viewPt = getSvgViewPoint(e.clientX, e.clientY);
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isMyTurnRef.current || isAnimatingRef.current) return;
+    const viewPt = getCanvasViewPoint(e.clientX, e.clientY);
     const sPos = strikerPosRef.current;
     const sv = toView(sPos.x, sPos.y);
     const dist = Math.hypot(viewPt.x - sv.x, viewPt.y - sv.y);
@@ -899,13 +1003,16 @@ export function CarromBoardCanvas({
     if (dist <= 85) {
       e.currentTarget.setPointerCapture(e.pointerId);
       aimDraftRef.current = { angleRad: 0, powerPct: 0, dragging: true };
-      syncAimOverlayDom(sv.x, sv.y, 0, 0, true);
+      syncPowerReadoutDom();
+      scheduleDraw();
     }
   };
 
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!aimDraftRef.current.dragging || !isMyTurn || isAnimating) return;
-    const viewPt = getSvgViewPoint(e.clientX, e.clientY);
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!aimDraftRef.current.dragging || !isMyTurnRef.current || isAnimatingRef.current) {
+      return;
+    }
+    const viewPt = getCanvasViewPoint(e.clientX, e.clientY);
     const sPos = strikerPosRef.current;
     const sv = toView(sPos.x, sPos.y);
 
@@ -916,7 +1023,8 @@ export function CarromBoardCanvas({
     if (pullDist < CANCEL_PULL_DIST) {
       // Pressure released back onto the striker -> cancel aim without moving/shooting
       aimDraftRef.current.powerPct = 0;
-      syncAimOverlayDom(sv.x, sv.y, aimDraftRef.current.angleRad, 0, true);
+      syncPowerReadoutDom();
+      scheduleDraw();
       queueLiveTurnBroadcast({
         strikerX: sPos.x,
         physAngleRad: 0,
@@ -931,7 +1039,8 @@ export function CarromBoardCanvas({
       );
       const powerPct = Math.max(8, Math.round(pullFrac * 100));
       aimDraftRef.current = { angleRad, powerPct, dragging: true };
-      syncAimOverlayDom(sv.x, sv.y, angleRad, powerPct, true);
+      syncPowerReadoutDom();
+      scheduleDraw();
       const physAngleRad = flipForGuest
         ? normalizeAngle(angleRad + Math.PI)
         : angleRad;
@@ -949,12 +1058,13 @@ export function CarromBoardCanvas({
     const armedPower = aimDraftRef.current.powerPct;
     const shotAngle = aimDraftRef.current.angleRad;
     aimDraftRef.current = { angleRad: 0, powerPct: 0, dragging: false };
-    syncAimOverlayDom(0, 0, 0, 0, false);
+    syncPowerReadoutDom();
+    scheduleDraw();
 
     const sPos = strikerPosRef.current;
     // If pull pressure was released back into the cancel ring, do not move or shoot;
     // the player can pull back again and release to shoot.
-    if (armedPower < 8 || !isMyTurn || isAnimating) {
+    if (armedPower < 8 || !isMyTurnRef.current || isAnimatingRef.current) {
       queueLiveTurnBroadcast(
         {
           strikerX: sPos.x,
@@ -967,19 +1077,19 @@ export function CarromBoardCanvas({
       return;
     }
 
+    const currentRoom = roomRef.current;
     const powerFrac = Math.min(1, Math.max(0.08, armedPower / 100));
     const baselineY = myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
     const finalStrikerX = isStrikerPositionValid(
       sPos.x,
       baselineY,
-      room.boardState
+      currentRoom.boardState
     )
       ? sPos.x
-      : findNearestValidStrikerX(sPos.x, baselineY, room.boardState);
+      : findNearestValidStrikerX(sPos.x, baselineY, currentRoom.boardState);
     if (finalStrikerX !== sPos.x) {
-      const nextPos = { x: finalStrikerX, y: baselineY };
-      strikerPosRef.current = nextPos;
-      setStrikerPos(nextPos);
+      strikerPosRef.current = { x: finalStrikerX, y: baselineY };
+      syncSliderDom(finalStrikerX);
     }
 
     const speed = 3.2 + Math.pow(powerFrac, 1.25) * 23.5;
@@ -992,13 +1102,13 @@ export function CarromBoardCanvas({
       ? normalizeAngle(shotAngle + Math.PI)
       : shotAngle;
 
-    if (room.opponentType === 'pvp') {
+    if (currentRoom.opponentType === 'pvp') {
       const nextSeq = shotSeqRef.current + 1;
       shotSeqRef.current = nextSeq;
-      publishLiveTurnState(room.roomCode, {
+      publishLiveTurnState(currentRoom.roomCode, {
         actorUid: myUid,
         actorRole: myRole,
-        turnCount: room.turnCount,
+        turnCount: currentRoom.turnCount,
         strikerX: finalStrikerX,
         aimAngleRad: physAngleRad,
         aimPowerPct: 0,
@@ -1008,7 +1118,7 @@ export function CarromBoardCanvas({
         shotVy: physVy,
         shotStrikerX: finalStrikerX,
         shotStrikerY: baselineY,
-        shotTurnCount: room.turnCount,
+        shotTurnCount: currentRoom.turnCount,
       });
     }
 
@@ -1017,7 +1127,8 @@ export function CarromBoardCanvas({
 
   const handlePointerCancel = () => {
     aimDraftRef.current = { angleRad: 0, powerPct: 0, dragging: false };
-    syncAimOverlayDom(0, 0, 0, 0, false);
+    syncPowerReadoutDom();
+    scheduleDraw();
     const sPos = strikerPosRef.current;
     queueLiveTurnBroadcast(
       {
@@ -1063,19 +1174,7 @@ export function CarromBoardCanvas({
       ? `Freestyle · ${whiteLeft + blackLeft} discs left`
       : `${oppColor === 'white' ? 'White' : 'Black'} pieces · ${oppLeft} left`;
 
-  const strikerView = toView(strikerPos.x, strikerPos.y);
-  const shownOppAim =
-    !isMyTurn && !isAnimating && oppAimView.dragging
-      ? oppAimView
-      : { angleRad: 0, powerPct: 0, dragging: false };
-
-  const powerRingRadius = 46 + (shownOppAim.powerPct / 100) * 74;
-  const tailLen = 26 + (shownOppAim.powerPct / 100) * 60;
-  const trajLen = 140 + (shownOppAim.powerPct / 100) * 195;
-  const arrowDeg = (shownOppAim.angleRad * 180) / Math.PI;
-  const arrowScale = 0.78 + (shownOppAim.powerPct / 100) * 0.56;
-  const secText = `0:${String(shotSeconds).padStart(2, '0')}`;
-  const isTimeLow = room.status === 'playing' && !isAnimating && shotSeconds <= 5;
+  const isTimeLow = room.status === 'playing' && !isAnimating && lowTimeSec !== null;
   const oppVoiceOn =
     room.opponentType === 'bot' ? room.voiceLive : voiceState.remoteMicActive;
   const oppVoiceSpeaking =
@@ -1203,9 +1302,10 @@ export function CarromBoardCanvas({
                   </span>
                 ) : null}
                 {activeShooter === oppRole && (
-                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-secondary/15 text-light-secondary dark:text-dark-secondary font-mono text-[clamp(0.68rem,0.63rem+0.18vw,0.78rem)] leading-none tabular-nums">
-                    {oppActionLabel ? `${oppActionLabel} · ${secText}` : secText}
-                  </span>
+                  <span
+                    ref={oppTimerBadgeRef}
+                    className="shrink-0 px-2 py-0.5 rounded-full bg-light-secondary/15 text-light-secondary dark:text-dark-secondary font-mono text-[clamp(0.68rem,0.63rem+0.18vw,0.78rem)] leading-none tabular-nums"
+                  />
                 )}
               </div>
               <span className="font-body text-[clamp(0.76rem,0.71rem+0.2vw,0.88rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
@@ -1233,7 +1333,7 @@ export function CarromBoardCanvas({
             className="pointer-events-none absolute top-1 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1 w-[min(92%,360px)]"
             aria-live="polite"
           >
-            {isTimeLow && (
+            {isTimeLow && lowTimeSec !== null && (
               <div
                 className={`px-3 py-1 rounded-full shadow-lg font-label text-[clamp(0.78rem,0.72rem+0.25vw,0.92rem)] font-bold flex items-center gap-1.5 animate-pulse ${
                   isMyTurn
@@ -1246,8 +1346,8 @@ export function CarromBoardCanvas({
                 </span>
                 <span>
                   {isMyTurn
-                    ? `Time ending! 0:${String(shotSeconds).padStart(2, '0')} — Shoot now!`
-                    : `${oppName}'s time ending · 0:${String(shotSeconds).padStart(2, '0')}`}
+                    ? `Time ending! 0:${String(lowTimeSec).padStart(2, '0')} — Shoot now!`
+                    : `${oppName}'s time ending · 0:${String(lowTimeSec).padStart(2, '0')}`}
                 </span>
               </div>
             )}
@@ -1283,461 +1383,20 @@ export function CarromBoardCanvas({
           style={{ backgroundColor: theme.frame }}
         >
           <div className="relative w-full h-full rounded-lg bg-board-wood shadow-inner overflow-hidden flex items-center justify-center">
-            <svg
-              ref={svgRef}
-              viewBox={`0 0 ${BOARD_SIZE} ${BOARD_SIZE}`}
+            <canvas
+              ref={canvasRef}
+              width={Math.round(BOARD_SIZE * dpr)}
+              height={Math.round(BOARD_SIZE * dpr)}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerCancel}
-              className="w-full h-full touch-none select-none"
+              className={`w-full h-full block touch-none select-none ${
+                isMyTurn && !isAnimating ? 'cursor-grab active:cursor-grabbing' : ''
+              }`}
               role="img"
               aria-label="Interactive 2-player Carrom board with discs and draggable striker"
-            >
-              <defs>
-                <radialGradient id="wood-classic" cx="50%" cy="50%" r="70%">
-                  <stop offset="0%" stopColor="#F6E5C8" />
-                  <stop offset="100%" stopColor="#DFBE92" />
-                </radialGradient>
-                <radialGradient id="wood-emerald" cx="50%" cy="50%" r="70%">
-                  <stop offset="0%" stopColor="#EFE0C2" />
-                  <stop offset="100%" stopColor="#D2BC93" />
-                </radialGradient>
-                <radialGradient id="wood-royal" cx="50%" cy="50%" r="70%">
-                  <stop offset="0%" stopColor="#F1DDC2" />
-                  <stop offset="100%" stopColor="#D4B596" />
-                </radialGradient>
-
-                <radialGradient id="disc-white-wood" cx="35%" cy="35%" r="65%">
-                  <stop offset="0%" stopColor="#FFFDF8" />
-                  <stop offset="70%" stopColor="#F2E7D2" />
-                  <stop offset="100%" stopColor="#CBB89D" />
-                </radialGradient>
-                <radialGradient id="disc-black-wood" cx="35%" cy="35%" r="65%">
-                  <stop offset="0%" stopColor="#4A4E4B" />
-                  <stop offset="70%" stopColor="#222523" />
-                  <stop offset="100%" stopColor="#0E100F" />
-                </radialGradient>
-                <radialGradient id="disc-queen-wood" cx="35%" cy="35%" r="65%">
-                  <stop offset="0%" stopColor="#E54354" />
-                  <stop offset="70%" stopColor="#B82232" />
-                  <stop offset="100%" stopColor="#78101B" />
-                </radialGradient>
-
-                <linearGradient id="force-arrow-grad" x1="0%" y1="100%" x2="0%" y2="0%">
-                  <stop offset="0%" stopColor="#FF5E1A" />
-                  <stop offset="100%" stopColor="#FFC72C" />
-                </linearGradient>
-              </defs>
-
-              {/* Playing Surface Background */}
-              <rect x="0" y="0" width={BOARD_SIZE} height={BOARD_SIZE} fill={theme.woodUrl} />
-
-              {/* Subtle Inner Cushion Border */}
-              <rect
-                x={INNER_MIN}
-                y={INNER_MIN}
-                width={INNER_MAX - INNER_MIN}
-                height={INNER_MAX - INNER_MIN}
-                rx="16"
-                fill="none"
-                stroke={theme.stroke}
-                strokeWidth="2"
-                opacity="0.35"
-              />
-
-              {/* 4 Corner Pockets */}
-              {POCKETS.map((p, idx) => (
-                <g key={idx}>
-                  <circle cx={p.x} cy={p.y} r={POCKET_RADIUS + 2} fill="#2A1D16" opacity="0.45" />
-                  <circle cx={p.x} cy={p.y} r={POCKET_RADIUS} fill="#181D1A" />
-                </g>
-              ))}
-
-              {/* Authentic Board Markings per Theme */}
-              <g stroke={theme.stroke} color={theme.stroke} fill="none">
-                {boardStyle === 'classic' && (
-                  <g>
-                    <line x1="74" y1="74" x2="169" y2="169" strokeWidth="2.2" opacity="0.58" />
-                    <circle cx="173" cy="173" r="7" strokeWidth="1.8" opacity="0.58" />
-                    <line x1="526" y1="74" x2="431" y2="169" strokeWidth="2.2" opacity="0.58" />
-                    <circle cx="427" cy="173" r="7" strokeWidth="1.8" opacity="0.58" />
-                    <line x1="74" y1="526" x2="169" y2="431" strokeWidth="2.2" opacity="0.58" />
-                    <circle cx="173" cy="427" r="7" strokeWidth="1.8" opacity="0.58" />
-                    <line x1="526" y1="526" x2="431" y2="431" strokeWidth="2.2" opacity="0.58" />
-                    <circle cx="427" cy="427" r="7" strokeWidth="1.8" opacity="0.58" />
-
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="96" strokeWidth="2.4" opacity="0.7" />
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="86" fill="#E3C89E" fillOpacity="0.35" stroke="none" />
-                    <polygon
-                      points="300,212 319,276 382,300 319,324 300,388 281,324 218,300 281,276"
-                      strokeWidth="1.9"
-                      opacity="0.45"
-                    />
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="27" strokeWidth="2.2" opacity="0.65" />
-                  </g>
-                )}
-
-                {boardStyle === 'emerald' && (
-                  <g>
-                    <line x1="74" y1="74" x2="173" y2="173" strokeWidth="2.2" opacity="0.62" />
-                    <line x1="526" y1="74" x2="427" y2="173" strokeWidth="2.2" opacity="0.62" />
-                    <line x1="74" y1="526" x2="173" y2="427" strokeWidth="2.2" opacity="0.62" />
-                    <line x1="526" y1="526" x2="427" y2="427" strokeWidth="2.2" opacity="0.62" />
-
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="96" strokeWidth="2.4" opacity="0.75" />
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="80" strokeWidth="1.8" opacity="0.5" />
-                    <rect x="242" y="242" width="116" height="116" strokeWidth="2" opacity="0.65" />
-                    <rect
-                      x="242"
-                      y="242"
-                      width="116"
-                      height="116"
-                      transform={`rotate(45 ${CENTER_X} ${CENTER_Y})`}
-                      strokeWidth="2"
-                      opacity="0.65"
-                    />
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="44" strokeWidth="1.8" opacity="0.55" />
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="25" strokeWidth="2.2" opacity="0.75" />
-                  </g>
-                )}
-
-                {boardStyle === 'royal' && (
-                  <g>
-                    <line x1="74" y1="74" x2="173" y2="173" strokeWidth="2.2" opacity="0.62" />
-                    <polygon points="178,178 160,172 172,160" fill="currentColor" opacity="0.7" />
-                    <line x1="526" y1="74" x2="427" y2="173" strokeWidth="2.2" opacity="0.62" />
-                    <polygon points="422,178 440,172 428,160" fill="currentColor" opacity="0.7" />
-                    <line x1="74" y1="526" x2="173" y2="427" strokeWidth="2.2" opacity="0.62" />
-                    <polygon points="178,422 160,428 172,440" fill="currentColor" opacity="0.7" />
-                    <line x1="526" y1="526" x2="427" y2="427" strokeWidth="2.2" opacity="0.62" />
-                    <polygon points="422,422 440,428 428,440" fill="currentColor" opacity="0.7" />
-
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="96" strokeWidth="2.4" opacity="0.75" />
-                    <g opacity="0.72" strokeWidth="2">
-                      {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
-                        <path
-                          key={deg}
-                          d="M300,208 Q324,254 300,300 Q276,254 300,208 Z"
-                          transform={`rotate(${deg} ${CENTER_X} ${CENTER_Y})`}
-                        />
-                      ))}
-                    </g>
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="27" strokeWidth="2.2" opacity="0.8" />
-                  </g>
-                )}
-
-                {/* Top & Bottom Baselines */}
-                <rect
-                  x={BASELINE_X_MIN}
-                  y={BASELINE_GUEST_Y - 14}
-                  width={BASELINE_X_MAX - BASELINE_X_MIN}
-                  height={28}
-                  rx={14}
-                  strokeWidth="2.4"
-                  opacity="0.75"
-                />
-                <circle cx={BASELINE_X_MIN} cy={BASELINE_GUEST_Y} r={12.5} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="2" />
-                <circle cx={BASELINE_X_MAX} cy={BASELINE_GUEST_Y} r={12.5} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="2" />
-
-                <rect
-                  x={BASELINE_X_MIN}
-                  y={BASELINE_HOST_Y - 14}
-                  width={BASELINE_X_MAX - BASELINE_X_MIN}
-                  height={28}
-                  rx={14}
-                  strokeWidth="2.4"
-                  opacity="0.75"
-                />
-                <circle cx={BASELINE_X_MIN} cy={BASELINE_HOST_Y} r={12.5} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="2" />
-                <circle cx={BASELINE_X_MAX} cy={BASELINE_HOST_Y} r={12.5} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="2" />
-
-                {/* Left & Right Baselines */}
-                <rect
-                  x={FRAME_WIDTH + 44}
-                  y={BASELINE_X_MIN}
-                  width={26}
-                  height={BASELINE_X_MAX - BASELINE_X_MIN}
-                  rx={13}
-                  strokeWidth="2"
-                  opacity="0.52"
-                />
-                <circle cx={FRAME_WIDTH + 57} cy={BASELINE_X_MIN} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
-                <circle cx={FRAME_WIDTH + 57} cy={BASELINE_X_MAX} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
-
-                <rect
-                  x={BOARD_SIZE - FRAME_WIDTH - 70}
-                  y={BASELINE_X_MIN}
-                  width={26}
-                  height={BASELINE_X_MAX - BASELINE_X_MIN}
-                  rx={13}
-                  strokeWidth="2"
-                  opacity="0.52"
-                />
-                <circle cx={BOARD_SIZE - FRAME_WIDTH - 57} cy={BASELINE_X_MIN} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
-                <circle cx={BOARD_SIZE - FRAME_WIDTH - 57} cy={BASELINE_X_MAX} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
-              </g>
-
-              {/* All Carrom Discs (kept mounted for zero-rerender 60/120fps DOM transform updates) */}
-              <g>
-                {renderPieces.map((p) => {
-                  const vp = toView(p.x, p.y);
-                  let fill = '';
-                  let stroke = '';
-                  let strokeWidth = 1.8;
-                  let r1Stroke = '';
-                  let r2Stroke = '';
-
-                  if (discStyle === 'wood') {
-                    fill =
-                      p.type === 'queen'
-                        ? 'url(#disc-queen-wood)'
-                        : p.type === 'white'
-                        ? 'url(#disc-white-wood)'
-                        : 'url(#disc-black-wood)';
-                    stroke =
-                      p.type === 'queen'
-                        ? '#690D17'
-                        : p.type === 'white'
-                        ? '#B29B7E'
-                        : '#080A09';
-                    r1Stroke =
-                      p.type === 'queen'
-                        ? '#FF9AA4'
-                        : p.type === 'white'
-                        ? '#D6C3A8'
-                        : '#585D59';
-                    r2Stroke =
-                      p.type === 'queen'
-                        ? '#FFCCCC'
-                        : p.type === 'white'
-                        ? '#C7B295'
-                        : '#6F7570';
-                  } else if (discStyle === 'pearl') {
-                    fill =
-                      p.type === 'queen'
-                        ? '#D92638'
-                        : p.type === 'white'
-                        ? '#FFFFFF'
-                        : '#1E2421';
-                    stroke =
-                      p.type === 'queen'
-                        ? '#8A111E'
-                        : p.type === 'white'
-                        ? '#CBD5CE'
-                        : '#0B0E0C';
-                    strokeWidth = 2.1;
-                    r1Stroke =
-                      p.type === 'queen'
-                        ? '#FFD6DA'
-                        : p.type === 'white'
-                        ? '#E2EAE4'
-                        : '#4B5550';
-                    r2Stroke = r1Stroke;
-                  } else {
-                    fill =
-                      p.type === 'queen'
-                        ? '#C42B3B'
-                        : p.type === 'white'
-                        ? '#FAFDF8'
-                        : '#181D1A';
-                    stroke =
-                      p.type === 'queen'
-                        ? '#FFC72C'
-                        : p.type === 'white'
-                        ? '#005235'
-                        : '#A23E18';
-                    strokeWidth = 2.4;
-                    r1Stroke =
-                      p.type === 'queen'
-                        ? '#FFE082'
-                        : p.type === 'white'
-                        ? '#1A6B4A'
-                        : '#E46F45';
-                    r2Stroke =
-                      p.type === 'queen'
-                        ? '#FFFFFF'
-                        : p.type === 'white'
-                        ? '#8AD6AE'
-                        : '#FFB59C';
-                  }
-
-                  return (
-                    <g
-                      key={p.id}
-                      ref={(el) => {
-                        if (el) pieceNodeMapRef.current.set(p.id, el);
-                        else pieceNodeMapRef.current.delete(p.id);
-                      }}
-                      transform={`translate(${vp.x}, ${vp.y})`}
-                      style={{ display: p.pocketed ? 'none' : undefined }}
-                    >
-                      <circle
-                        r={PIECE_RADIUS}
-                        fill={fill}
-                        stroke={stroke}
-                        strokeWidth={strokeWidth}
-                      />
-                      <circle
-                        r={PIECE_RADIUS * 0.66}
-                        fill="none"
-                        stroke={r1Stroke}
-                        strokeWidth="1.4"
-                        opacity="0.8"
-                      />
-                      <circle
-                        r={PIECE_RADIUS * 0.33}
-                        fill="none"
-                        stroke={r2Stroke}
-                        strokeWidth="1.2"
-                        opacity="0.7"
-                      />
-                    </g>
-                  );
-                })}
-              </g>
-
-              {/* Local Player Direct-DOM Aiming Overlay (Zero React Re-renders During Drag) */}
-              <circle
-                ref={aimCancelRingRef}
-                cx={strikerView.x}
-                cy={strikerView.y}
-                r={CANCEL_PULL_DIST + 16}
-                fill="#A23E18"
-                fillOpacity="0.1"
-                stroke="#A23E18"
-                strokeWidth="2"
-                strokeDasharray="4 4"
-                style={{ display: 'none' }}
-              />
-
-              <g ref={aimActiveGroupRef} style={{ display: 'none' }}>
-                <circle
-                  ref={powerRingRef}
-                  cx={strikerView.x}
-                  cy={strikerView.y}
-                  r={46}
-                  fill={theme.ringFill}
-                  fillOpacity="0.12"
-                  stroke="#181D1A"
-                  strokeWidth="2.2"
-                  strokeDasharray="4 6"
-                />
-                <line
-                  ref={tailLineRef}
-                  x1={strikerView.x}
-                  y1={strikerView.y}
-                  x2={strikerView.x}
-                  y2={strikerView.y}
-                  stroke="#181D1A"
-                  strokeWidth="3.5"
-                  strokeLinecap="round"
-                  strokeDasharray="2 9"
-                  opacity="0.55"
-                />
-                <line
-                  ref={trajLineRef}
-                  x1={strikerView.x}
-                  y1={strikerView.y}
-                  x2={strikerView.x}
-                  y2={strikerView.y}
-                  stroke="#FFFFFF"
-                  strokeWidth="3.5"
-                  strokeLinecap="round"
-                  strokeDasharray="2 12"
-                  opacity="0.92"
-                />
-                <g ref={forceArrowRef} transform={`translate(${strikerView.x}, ${strikerView.y})`}>
-                  <path
-                    d="M -5,-24 L -5,-78 L -12,-78 L 0,-98 L 12,-78 L 5,-78 L 5,-24 Z"
-                    fill="url(#force-arrow-grad)"
-                    stroke="#5C1900"
-                    strokeWidth="1.6"
-                    strokeLinejoin="round"
-                  />
-                </g>
-              </g>
-
-              {/* Live Spectated Opponent / Tara AI Aiming Overlay */}
-              {shownOppAim.dragging && shownOppAim.powerPct >= 8 && (
-                <g opacity={0.88}>
-                  <circle
-                    cx={strikerView.x}
-                    cy={strikerView.y}
-                    r={powerRingRadius}
-                    fill={theme.ringFill}
-                    fillOpacity="0.12"
-                    stroke="#181D1A"
-                    strokeWidth="2.2"
-                    strokeDasharray="4 6"
-                  />
-                  <line
-                    x1={strikerView.x}
-                    y1={strikerView.y}
-                    x2={strikerView.x - Math.sin(shownOppAim.angleRad) * tailLen}
-                    y2={strikerView.y + Math.cos(shownOppAim.angleRad) * tailLen}
-                    stroke="#181D1A"
-                    strokeWidth="3.5"
-                    strokeLinecap="round"
-                    strokeDasharray="2 9"
-                    opacity="0.55"
-                  />
-                  <line
-                    x1={strikerView.x}
-                    y1={strikerView.y}
-                    x2={strikerView.x + Math.sin(shownOppAim.angleRad) * trajLen}
-                    y2={strikerView.y - Math.cos(shownOppAim.angleRad) * trajLen}
-                    stroke="#FFFFFF"
-                    strokeWidth="3.5"
-                    strokeLinecap="round"
-                    strokeDasharray="2 12"
-                    opacity="0.92"
-                  />
-                  <g
-                    transform={`translate(${strikerView.x}, ${strikerView.y}) rotate(${arrowDeg.toFixed(
-                      1
-                    )}) scale(1, ${arrowScale.toFixed(2)})`}
-                  >
-                    <path
-                      d="M -5,-24 L -5,-78 L -12,-78 L 0,-98 L 12,-78 L 5,-78 L 5,-24 Z"
-                      fill="url(#force-arrow-grad)"
-                      stroke="#5C1900"
-                      strokeWidth="1.6"
-                      strokeLinejoin="round"
-                    />
-                  </g>
-                </g>
-              )}
-
-              {/* Interactive Touch Striker */}
-              <g
-                ref={strikerGroupRef}
-                transform={`translate(${strikerView.x}, ${strikerView.y})`}
-                className={isMyTurn && !isAnimating ? 'cursor-grab active:cursor-grabbing' : ''}
-              >
-                <circle cx="0" cy="0" r={STRIKER_RADIUS + 18} fill="transparent" />
-                {isMyTurn && !isAnimating && (
-                  <circle cx="0" cy="0" r={STRIKER_RADIUS + 4} fill="#FFC72C" fillOpacity="0.38" />
-                )}
-                <circle
-                  cx="0"
-                  cy="0"
-                  r={STRIKER_RADIUS}
-                  fill="#FAFDF8"
-                  stroke="#005235"
-                  strokeWidth="3.8"
-                />
-                <circle
-                  cx="0"
-                  cy="0"
-                  r={STRIKER_RADIUS * 0.68}
-                  fill="none"
-                  stroke="#C85A32"
-                  strokeWidth="2.4"
-                />
-                <circle cx="0" cy="0" r={STRIKER_RADIUS * 0.32} fill="#1A6B4A" />
-              </g>
-            </svg>
+            />
           </div>
         </div>
 
@@ -1747,10 +1406,11 @@ export function CarromBoardCanvas({
             {isMyTurn ? 'Slide' : oppName}
           </span>
           <input
+            ref={sliderInputRef}
             type="range"
             min={BASELINE_X_MIN}
             max={BASELINE_X_MAX}
-            value={isMyTurn ? sliderX : flipForGuest ? BOARD_SIZE - strikerPos.x : strikerPos.x}
+            defaultValue={CENTER_X}
             disabled={!isMyTurn || isAnimating}
             onChange={(e) => handleSliderChange(Number(e.target.value))}
             aria-label="Position striker along baseline"
@@ -1759,9 +1419,7 @@ export function CarromBoardCanvas({
           <span
             ref={powerReadoutRef}
             className="font-mono text-[clamp(0.8rem,0.75rem+0.22vw,0.95rem)] text-light-primary dark:text-dark-primary tabular-nums w-14 text-right shrink-0 font-semibold"
-          >
-            {`${Math.round(shownOppAim.powerPct)}%`}
-          </span>
+          />
         </div>
       </main>
 
@@ -1794,9 +1452,10 @@ export function CarromBoardCanvas({
             >
               {isTimeLow ? 'alarm' : 'timer'}
             </span>
-            <span className="text-[clamp(0.76rem,0.71rem+0.2vw,0.88rem)] font-bold tabular-nums">
-              {secText}
-            </span>
+            <span
+              ref={footerTimerTextRef}
+              className="text-[clamp(0.76rem,0.71rem+0.2vw,0.88rem)] font-bold tabular-nums"
+            />
           </div>
         </div>
 
@@ -2104,4 +1763,4 @@ export function CarromBoardCanvas({
       )}
     </div>
   );
-}
+});

@@ -14,6 +14,7 @@ export type DiscStyle = 'wood' | 'pearl' | 'tourney';
 export type OpponentType = 'pvp' | 'bot';
 export type RoomStatus = 'setup' | 'waiting' | 'playing' | 'finished';
 export type PlayerRole = 'host' | 'guest';
+export type PlayerColor = 'white' | 'black';
 export type QueenStatus =
   | 'on_board'
   | 'pending_host'
@@ -38,6 +39,7 @@ export interface RoomDocument {
   guestUid: string;
   guestName: string;
   guestPhoto?: string;
+  hostColor?: PlayerColor;
   currentTurn: PlayerRole;
   hostScore: number;
   guestScore: number;

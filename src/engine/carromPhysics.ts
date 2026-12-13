@@ -1,17 +1,17 @@
-import type { BoardPiece, GameMode, PlayerRole, QueenStatus } from '../types/carrom';
+import type { BoardPiece, GameMode, PlayerColor, PlayerRole, QueenStatus } from '../types/carrom';
 
 export const BOARD_SIZE = 600;
-export const FRAME_WIDTH = 36;
+export const FRAME_WIDTH = 28;
 export const INNER_MIN = FRAME_WIDTH;
 export const INNER_MAX = BOARD_SIZE - FRAME_WIDTH;
-export const POCKET_OFFSET = 22;
-export const POCKET_RADIUS = 22;
-export const PIECE_RADIUS = 13.5;
-export const STRIKER_RADIUS = 18;
-export const BASELINE_HOST_Y = 486;
-export const BASELINE_GUEST_Y = 114;
-export const BASELINE_X_MIN = 124;
-export const BASELINE_X_MAX = 476;
+export const POCKET_OFFSET = 24;
+export const POCKET_RADIUS = 25;
+export const PIECE_RADIUS = 15.8;
+export const STRIKER_RADIUS = 21;
+export const BASELINE_HOST_Y = 492;
+export const BASELINE_GUEST_Y = 108;
+export const BASELINE_X_MIN = 116;
+export const BASELINE_X_MAX = 484;
 export const CENTER_X = BOARD_SIZE / 2;
 export const CENTER_Y = BOARD_SIZE / 2;
 
@@ -309,6 +309,7 @@ export interface TurnResolution {
 
 export function evaluateTurnOutcome(params: {
   shooter: PlayerRole;
+  hostColor?: PlayerColor;
   hostName: string;
   guestName: string;
   prevPieces: BoardPiece[];
@@ -320,6 +321,7 @@ export function evaluateTurnOutcome(params: {
 }): TurnResolution {
   const {
     shooter,
+    hostColor = 'white',
     hostName,
     guestName,
     prevPieces,
@@ -329,7 +331,9 @@ export function evaluateTurnOutcome(params: {
     prevHostScore = 0,
     prevGuestScore = 0,
   } = params;
-  const ownType: 'white' | 'black' = shooter === 'host' ? 'white' : 'black';
+  const whiteRole: PlayerRole = hostColor === 'white' ? 'host' : 'guest';
+  const blackRole: PlayerRole = hostColor === 'white' ? 'guest' : 'host';
+  const ownType: PlayerColor = shooter === whiteRole ? 'white' : 'black';
   const opponent: PlayerRole = shooter === 'host' ? 'guest' : 'host';
   const shooterName = shooter === 'host' ? hostName : guestName;
 
@@ -360,8 +364,10 @@ export function evaluateTurnOutcome(params: {
     else newlyPocketedBlack.push(curr);
   }
 
-  const newlyPocketedOwn = shooter === 'host' ? newlyPocketedWhite : newlyPocketedBlack;
-  const newlyPocketedOpp = shooter === 'host' ? newlyPocketedBlack : newlyPocketedWhite;
+  const newlyPocketedOwn =
+    ownType === 'white' ? newlyPocketedWhite : newlyPocketedBlack;
+  const newlyPocketedOpp =
+    ownType === 'white' ? newlyPocketedBlack : newlyPocketedWhite;
   const anyDiscPocketedForCover =
     mode === 'freestyle'
       ? newlyPocketedWhite.length + newlyPocketedBlack.length > 0
@@ -445,8 +451,10 @@ export function evaluateTurnOutcome(params: {
   const totalBlack = nextBoard.filter((p) => p.type === 'black').length;
   const whiteLeft = nextBoard.filter((p) => p.type === 'white' && !p.pocketed).length;
   const blackLeft = nextBoard.filter((p) => p.type === 'black' && !p.pocketed).length;
-  const hostPocketed = totalWhite - whiteLeft;
-  const guestPocketed = totalBlack - blackLeft;
+  const whitePocketed = totalWhite - whiteLeft;
+  const blackPocketed = totalBlack - blackLeft;
+  const hostPocketed = hostColor === 'white' ? whitePocketed : blackPocketed;
+  const guestPocketed = hostColor === 'white' ? blackPocketed : whitePocketed;
 
   let hostScore = 0;
   let guestScore = 0;
@@ -488,24 +496,45 @@ export function evaluateTurnOutcome(params: {
     hostScore = hostPocketed * 2 + (nextQueenStatus === 'covered_host' ? 5 : 0);
     guestScore = guestPocketed * 2 + (nextQueenStatus === 'covered_guest' ? 5 : 0);
 
-    if (whiteLeft === 0 && nextQueenStatus !== 'pending_host') {
+    const whitePending =
+      (whiteRole === 'host' && nextQueenStatus === 'pending_host') ||
+      (whiteRole === 'guest' && nextQueenStatus === 'pending_guest');
+    const blackPending =
+      (blackRole === 'host' && nextQueenStatus === 'pending_host') ||
+      (blackRole === 'guest' && nextQueenStatus === 'pending_guest');
+    const whiteCovered =
+      (whiteRole === 'host' && nextQueenStatus === 'covered_host') ||
+      (whiteRole === 'guest' && nextQueenStatus === 'covered_guest');
+    const blackCovered =
+      (blackRole === 'host' && nextQueenStatus === 'covered_host') ||
+      (blackRole === 'guest' && nextQueenStatus === 'covered_guest');
+
+    if (whiteLeft === 0 && !whitePending) {
       status = 'finished';
-      winnerRole = 'host';
-      hostScore += blackLeft * 2;
+      winnerRole = whiteRole;
+      if (whiteRole === 'host') {
+        hostScore += blackLeft * 2;
+      } else {
+        guestScore += blackLeft * 2;
+      }
       const queenPart =
-        mode === 'classic' && nextQueenStatus === 'covered_host'
+        mode === 'classic' && whiteCovered
           ? ' and covered the Red Queen.'
           : '.';
       winReason =
         mode === 'disc-pool'
           ? `Won Disc Pool race by clearing all ${totalWhite} white discs.`
           : `Cleared all ${totalWhite} white pieces${queenPart}`;
-    } else if (blackLeft === 0 && nextQueenStatus !== 'pending_guest') {
+    } else if (blackLeft === 0 && !blackPending) {
       status = 'finished';
-      winnerRole = 'guest';
-      guestScore += whiteLeft * 2;
+      winnerRole = blackRole;
+      if (blackRole === 'host') {
+        hostScore += whiteLeft * 2;
+      } else {
+        guestScore += whiteLeft * 2;
+      }
       const queenPart =
-        mode === 'classic' && nextQueenStatus === 'covered_guest'
+        mode === 'classic' && blackCovered
           ? ' and covered the Red Queen.'
           : '.';
       winReason =
@@ -573,15 +602,17 @@ export function evaluateTurnOutcome(params: {
 export function computeAiShot(
   pieces: BoardPiece[],
   queenStatus: QueenStatus,
-  mode: GameMode = 'classic'
+  mode: GameMode = 'classic',
+  aiColor: PlayerColor = 'black'
 ): { strikerX: number; strikerY: number; vx: number; vy: number } {
   const strikerY = BASELINE_GUEST_Y;
   const blackPieces = pieces.filter((p) => p.type === 'black' && !p.pocketed);
   const whitePieces = pieces.filter((p) => p.type === 'white' && !p.pocketed);
   const queen = pieces.find((p) => p.type === 'queen' && !p.pocketed);
+  const ownPieces = aiColor === 'white' ? whitePieces : blackPieces;
 
   const targets: BoardPiece[] =
-    mode === 'freestyle' ? [...whitePieces, ...blackPieces] : [...blackPieces];
+    mode === 'freestyle' ? [...whitePieces, ...blackPieces] : [...ownPieces];
   if (
     mode !== 'disc-pool' &&
     queen &&

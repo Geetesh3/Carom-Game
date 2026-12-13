@@ -36,6 +36,7 @@ import {
   type BoardStyle,
   type CheerType,
   type DiscStyle,
+  type PlayerColor,
   type PlayerRole,
   type RoomCheer,
   type RoomDocument,
@@ -102,9 +103,14 @@ const BOARD_THEMES: Record<
 const QUICK_EMOJIS = [
   { emoji: '👏', label: 'Well played!' },
   { emoji: '🔥', label: 'Nice shot!' },
+  { emoji: '🎯', label: 'Bulls-eye!' },
+  { emoji: '👑', label: 'Queen!' },
+  { emoji: '😎', label: 'Too smooth!' },
   { emoji: '😂', label: 'Haha!' },
   { emoji: '😮', label: 'Whoa!' },
-  { emoji: '👑', label: 'Queen!' },
+  { emoji: '💪', label: 'Power hit!' },
+  { emoji: '🤝', label: 'Good luck!' },
+  { emoji: '🥳', label: 'Let’s go!' },
 ] as const;
 
 export function CarromBoardCanvas({
@@ -173,13 +179,34 @@ export function CarromBoardCanvas({
   const [shotSeconds, setShotSeconds] = useState(15);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [forfeiting, setForfeiting] = useState(false);
+  const [showVsModal, setShowVsModal] = useState(false);
+  const [turnNotice, setTurnNotice] = useState<{
+    id: number;
+    text: string;
+    isMyTurn: boolean;
+  } | null>(null);
+  const [floatingEmoji, setFloatingEmoji] = useState<{
+    id: number;
+    emoji: string;
+    senderName: string;
+    fromMe: boolean;
+  } | null>(null);
   const [reactionToast, setReactionToast] = useState<{
     emoji: string;
     text: string;
   }>({
-    emoji: '🔥',
-    text: room.lastShotSummary || 'Nice shot!',
+    emoji: '🎯',
+    text: room.lastShotSummary || 'Break shot ready!',
   });
+
+  const shownVsTurnZeroRef = useRef(false);
+  const notifiedTurnKeyRef = useRef('');
+
+  const hostColor: PlayerColor = room.hostColor || 'white';
+  const guestColor: PlayerColor = hostColor === 'white' ? 'black' : 'white';
+  const myColor: PlayerColor = myRole === 'host' ? hostColor : guestColor;
+  const oppRole: PlayerRole = myRole === 'host' ? 'guest' : 'host';
+  const oppColor: PlayerColor = oppRole === 'host' ? hostColor : guestColor;
 
   const isMyTurn = room.status === 'playing' && room.currentTurn === myRole;
   const activeShooter = room.currentTurn;
@@ -214,6 +241,60 @@ export function CarromBoardCanvas({
     }
   }, [room.boardState, room.currentTurn, room.turnCount, isAnimating]);
 
+  // Show V/S & Assigned Disc Color Pop-Up when a match/rematch starts at turn 0
+  useEffect(() => {
+    if (room.status === 'playing' && room.turnCount === 0) {
+      if (!shownVsTurnZeroRef.current) {
+        shownVsTurnZeroRef.current = true;
+        setShowVsModal(true);
+        soundFX.playCheer();
+      }
+    } else {
+      shownVsTurnZeroRef.current = false;
+    }
+  }, [room.status, room.turnCount]);
+
+  useEffect(() => {
+    if (!showVsModal) return;
+    const timer = window.setTimeout(() => setShowVsModal(false), 3800);
+    return () => clearTimeout(timer);
+  }, [showVsModal]);
+
+  // Notify each player whenever turn changes (and after V/S modal closes on break)
+  useEffect(() => {
+    if (room.status !== 'playing' || showVsModal) return;
+    const turnKey = `${room.turnCount}_${room.currentTurn}`;
+    if (notifiedTurnKeyRef.current === turnKey) return;
+    notifiedTurnKeyRef.current = turnKey;
+
+    const myTurnNow = room.currentTurn === myRole;
+    const activeName =
+      room.currentTurn === 'host' ? room.hostName : room.guestName;
+    const noticeId = Date.now();
+    setTurnNotice({
+      id: noticeId,
+      text: myTurnNow
+        ? `Your Turn! (${myColor === 'white' ? 'White' : 'Black'} pieces)`
+        : `${activeName}'s Turn`,
+      isMyTurn: myTurnNow,
+    });
+    soundFX.playTurnNotify(myTurnNow);
+
+    const timer = window.setTimeout(() => {
+      setTurnNotice((curr) => (curr?.id === noticeId ? null : curr));
+    }, 2400);
+    return () => clearTimeout(timer);
+  }, [
+    room.status,
+    room.turnCount,
+    room.currentTurn,
+    room.hostName,
+    room.guestName,
+    myRole,
+    myColor,
+    showVsModal,
+  ]);
+
   // Update toast when shot summary changes
   useEffect(() => {
     if (room.lastShotSummary) {
@@ -224,7 +305,7 @@ export function CarromBoardCanvas({
     }
   }, [room.lastShotSummary, room.queenStatus]);
 
-  // Update toast when live emoji/cheer arrives
+  // Update commentary & floating badge when live emoji/cheer arrives from either user
   useEffect(() => {
     if (cheers.length === 0) return;
     const latest = cheers[0];
@@ -235,8 +316,19 @@ export function CarromBoardCanvas({
         ? `${latest.senderName}: ${parts.slice(1).join(' ')}`
         : `${latest.senderName}: ${latest.message}`;
     setReactionToast({ emoji: maybeEmoji, text });
+    const fid = Date.now();
+    setFloatingEmoji({
+      id: fid,
+      emoji: maybeEmoji,
+      senderName: latest.senderName,
+      fromMe: latest.senderUid === myUid,
+    });
     soundFX.playCheer();
-  }, [cheers[0]?.id, cheers[0]?.message]);
+    const timer = window.setTimeout(() => {
+      setFloatingEmoji((curr) => (curr?.id === fid ? null : curr));
+    }, 2400);
+    return () => clearTimeout(timer);
+  }, [cheers[0]?.id, cheers[0]?.message, myUid]);
 
   // Coordinate helpers between physics space (600x600) and viewer space (flipped 180° for Guest)
   const toView = useCallback(
@@ -388,6 +480,7 @@ export function CarromBoardCanvas({
 
           const resolution = evaluateTurnOutcome({
             shooter: shooterRole,
+            hostColor,
             hostName: room.hostName,
             guestName: room.guestName,
             prevPieces: room.boardState,
@@ -412,7 +505,7 @@ export function CarromBoardCanvas({
 
       animFrameRef.current = requestAnimationFrame(step);
     },
-    [isAnimating, onCommitShot, room]
+    [hostColor, isAnimating, onCommitShot, room]
   );
 
   // Lock viewport scroll while playing screen is mounted
@@ -514,7 +607,12 @@ export function CarromBoardCanvas({
       !committingRef.current
     ) {
       aiTimeoutRef.current = window.setTimeout(() => {
-        const shot = computeAiShot(room.boardState, room.queenStatus, room.mode);
+        const shot = computeAiShot(
+          room.boardState,
+          room.queenStatus,
+          room.mode,
+          guestColor
+        );
         setStrikerPos({ x: shot.strikerX, y: shot.strikerY });
         const speed = Math.hypot(shot.vx, shot.vy);
         const powerPct = Math.min(100, Math.max(22, Math.round((speed / 25) * 100)));
@@ -538,6 +636,7 @@ export function CarromBoardCanvas({
     }
   }, [
     flipForGuest,
+    guestColor,
     room.status,
     room.opponentType,
     room.currentTurn,
@@ -549,14 +648,25 @@ export function CarromBoardCanvas({
     launchPhysicsShot,
   ]);
 
-  // 15-second shot countdown timer
+  // Play crisp audio/haptic tick when shot time is running low (<= 5s)
   useEffect(() => {
-    if (room.status !== 'playing' || isAnimating) return;
+    if (room.status !== 'playing' || isAnimating || showVsModal) return;
+    if (shotSeconds >= 1 && shotSeconds <= 5) {
+      if (isMyTurn || shotSeconds <= 3) {
+        soundFX.playCountdownTick(isMyTurn && shotSeconds <= 2);
+      }
+    }
+  }, [shotSeconds, room.status, isAnimating, showVsModal, isMyTurn]);
+
+  // 15-second shot countdown timer (paused briefly while V/S notice modal is displayed)
+  useEffect(() => {
+    if (room.status !== 'playing' || isAnimating || showVsModal) return;
     const id = window.setInterval(() => {
       setShotSeconds((prev) => {
         if (prev <= 1) {
           // On local player's timeout, pass turn safely
           if (isMyTurn && !committingRef.current) {
+            soundFX.playFoul();
             const simBodies = createSimBodies(
               room.boardState,
               strikerPos.x,
@@ -566,6 +676,7 @@ export function CarromBoardCanvas({
             );
             const resolution = evaluateTurnOutcome({
               shooter: myRole,
+              hostColor,
               hostName: room.hostName,
               guestName: room.guestName,
               prevPieces: room.boardState,
@@ -598,7 +709,9 @@ export function CarromBoardCanvas({
     room.guestName,
     room.hostScore,
     room.guestScore,
+    hostColor,
     isAnimating,
+    showVsModal,
     isMyTurn,
     myRole,
     strikerPos.x,
@@ -637,7 +750,7 @@ export function CarromBoardCanvas({
     const strikerView = toView(strikerPos.x, strikerPos.y);
     const dist = Math.hypot(viewPt.x - strikerView.x, viewPt.y - strikerView.y);
 
-    if (dist <= 75) {
+    if (dist <= 85) {
       e.currentTarget.setPointerCapture(e.pointerId);
       setAimState({ angleRad: 0, powerPct: 0, dragging: true });
     }
@@ -767,8 +880,7 @@ export function CarromBoardCanvas({
     await onSendCheer('emoji', `${emoji} ${label}`);
   };
 
-  // Player & Opponent HUD metadata
-  const oppRole: PlayerRole = myRole === 'host' ? 'guest' : 'host';
+  // Player & Opponent HUD metadata using randomly assigned White / Black colors
   const oppName = myRole === 'host' ? room.guestName : room.hostName;
   const oppPhoto =
     myRole === 'host'
@@ -784,16 +896,16 @@ export function CarromBoardCanvas({
 
   const whiteLeft = renderPieces.filter((p) => p.type === 'white' && !p.pocketed).length;
   const blackLeft = renderPieces.filter((p) => p.type === 'black' && !p.pocketed).length;
-  const myLeft = myRole === 'host' ? whiteLeft : blackLeft;
-  const oppLeft = oppRole === 'host' ? whiteLeft : blackLeft;
+  const myLeft = myColor === 'white' ? whiteLeft : blackLeft;
+  const oppLeft = oppColor === 'white' ? whiteLeft : blackLeft;
   const mySideLabel =
     room.mode === 'freestyle'
-      ? 'Freestyle · Target 120'
-      : `${myRole === 'host' ? 'White' : 'Black'} pieces · ${myLeft} left`;
+      ? `Freestyle · ${myColor === 'white' ? 'White Break' : 'Black'} · 120 pt target`
+      : `${myColor === 'white' ? 'White' : 'Black'} pieces · ${myLeft} left`;
   const oppSideLabel =
     room.mode === 'freestyle'
       ? `Freestyle · ${whiteLeft + blackLeft} discs left`
-      : `${oppRole === 'host' ? 'White' : 'Black'} pieces · ${oppLeft} left`;
+      : `${oppColor === 'white' ? 'White' : 'Black'} pieces · ${oppLeft} left`;
 
   const strikerView = toView(strikerPos.x, strikerPos.y);
   const shownAim =
@@ -803,29 +915,30 @@ export function CarromBoardCanvas({
       ? oppAimView
       : { angleRad: 0, powerPct: 0, dragging: false };
 
-  const powerRingRadius = 44 + (shownAim.powerPct / 100) * 70;
-  const tailLen = 24 + (shownAim.powerPct / 100) * 58;
-  const trajLen = 130 + (shownAim.powerPct / 100) * 190;
+  const powerRingRadius = 46 + (shownAim.powerPct / 100) * 74;
+  const tailLen = 26 + (shownAim.powerPct / 100) * 60;
+  const trajLen = 140 + (shownAim.powerPct / 100) * 195;
   const arrowDeg = (shownAim.angleRad * 180) / Math.PI;
-  const arrowScale = 0.72 + (shownAim.powerPct / 100) * 0.55;
+  const arrowScale = 0.78 + (shownAim.powerPct / 100) * 0.56;
   const secText = `0:${String(shotSeconds).padStart(2, '0')}`;
+  const isTimeLow = room.status === 'playing' && !isAnimating && shotSeconds <= 5;
   const oppVoiceOn =
     room.opponentType === 'bot' ? room.voiceLive : voiceState.remoteMicActive;
   const oppVoiceSpeaking =
     room.opponentType === 'pvp' && voiceState.isRemoteSpeaking;
 
   return (
-    <div className="h-[100dvh] max-h-[100dvh] overflow-hidden overscroll-none touch-none stitch-shell bg-light-surface dark:bg-dark-surface px-[clamp(0.45rem,1.8vw,0.85rem)] py-[clamp(0.35rem,1svh,0.75rem)] flex flex-col justify-between gap-[clamp(0.25rem,0.75svh,0.5rem)]">
+    <div className="h-[100dvh] max-h-[100dvh] overflow-hidden overscroll-none touch-none stitch-shell-board bg-light-surface dark:bg-dark-surface px-[clamp(0.4rem,1.6vw,0.85rem)] py-[clamp(0.28rem,0.8svh,0.65rem)] flex flex-col justify-between gap-[clamp(0.2rem,0.6svh,0.42rem)]">
       {/* Top Room Bar & Opponent HUD */}
-      <header className="flex flex-col gap-[clamp(0.25rem,0.7svh,0.45rem)] shrink-0">
+      <header className="flex flex-col gap-[clamp(0.2rem,0.6svh,0.38rem)] shrink-0">
         <div className="flex items-center justify-between px-0.5 gap-gutter-xs">
           <button
             type="button"
             onClick={() => setShowExitConfirm(true)}
             aria-label="Exit match"
-            className="inline-flex items-center justify-center w-[clamp(1.85rem,1.65rem+0.6vw,2.35rem)] h-[clamp(1.85rem,1.65rem+0.6vw,2.35rem)] rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high shrink-0"
+            className="inline-flex items-center justify-center w-[clamp(1.9rem,1.7rem+0.6vw,2.4rem)] h-[clamp(1.9rem,1.7rem+0.6vw,2.4rem)] rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high shrink-0"
           >
-            <span className="material-symbols-outlined text-[clamp(0.95rem,0.85rem+0.35vw,1.15rem)]" aria-hidden="true">
+            <span className="material-symbols-outlined text-[clamp(1rem,0.9rem+0.35vw,1.2rem)]" aria-hidden="true">
               close
             </span>
           </button>
@@ -834,18 +947,18 @@ export function CarromBoardCanvas({
             type="button"
             onClick={onOpenRules}
             title="View Carrom rules"
-            className="inline-flex items-center gap-gutter-xs px-2.5 py-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low hover:bg-light-surface-container-high transition-colors min-w-0"
+            className="inline-flex items-center gap-gutter-xs px-3 py-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low hover:bg-light-surface-container-high transition-colors min-w-0"
           >
             <span
-              className="material-symbols-outlined text-body-sm text-light-primary dark:text-dark-primary shrink-0"
+              className="material-symbols-outlined text-body-md text-light-primary dark:text-dark-primary shrink-0"
               aria-hidden="true"
             >
               {room.isPrivate ? 'lock' : 'public'}
             </span>
-            <span className="font-mono text-label-md text-light-on-surface dark:text-dark-on-surface tabular-nums truncate">
+            <span className="font-mono text-label-lg text-light-on-surface dark:text-dark-on-surface tabular-nums truncate">
               {room.roomCode}
             </span>
-            <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">
+            <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">
               · {formatModeLabel(room.mode)}
             </span>
           </button>
@@ -855,21 +968,21 @@ export function CarromBoardCanvas({
             onClick={onToggleSpeaker}
             aria-label={speakerMuted ? 'Unmute opponent audio' : 'Mute opponent audio'}
             title={speakerMuted ? 'Opponent audio muted' : 'Opponent audio on'}
-            className={`inline-flex items-center justify-center w-[clamp(1.85rem,1.65rem+0.6vw,2.35rem)] h-[clamp(1.85rem,1.65rem+0.6vw,2.35rem)] rounded-full transition-colors shrink-0 ${
+            className={`inline-flex items-center justify-center w-[clamp(1.9rem,1.7rem+0.6vw,2.4rem)] h-[clamp(1.9rem,1.7rem+0.6vw,2.4rem)] rounded-full transition-colors shrink-0 ${
               speakerMuted
                 ? 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container'
                 : 'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high'
             }`}
           >
-            <span className="material-symbols-outlined text-[clamp(0.95rem,0.85rem+0.35vw,1.15rem)]" aria-hidden="true">
+            <span className="material-symbols-outlined text-[clamp(1rem,0.9rem+0.35vw,1.2rem)]" aria-hidden="true">
               {speakerMuted ? 'volume_off' : 'volume_up'}
             </span>
           </button>
         </div>
 
-        {/* Opponent Card with Real-Time Voice & Live Gameplay Pill */}
+        {/* Opponent Card with Assigned Color, Voice & Live Gameplay Badge */}
         <div
-          className={`rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container px-[clamp(0.6rem,2vw,0.9rem)] py-[clamp(0.38rem,0.9svh,0.58rem)] shadow-sm flex items-center justify-between gap-[clamp(0.4rem,1.4vw,0.65rem)] transition-all duration-state-change ease-state-change ${
+          className={`rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container px-[clamp(0.6rem,2vw,0.95rem)] py-[clamp(0.32rem,0.8svh,0.52rem)] shadow-sm flex items-center justify-between gap-[clamp(0.4rem,1.4vw,0.65rem)] transition-all duration-state-change ease-state-change ${
             activeShooter === oppRole ? 'ring-2 ring-light-secondary dark:ring-dark-secondary' : ''
           }`}
         >
@@ -878,19 +991,19 @@ export function CarromBoardCanvas({
               <PlayerAvatar
                 src={oppPhoto}
                 name={oppName}
-                sizeClass="w-[clamp(2rem,1.8rem+0.8vw,2.45rem)] h-[clamp(2rem,1.8rem+0.8vw,2.45rem)]"
+                sizeClass="w-[clamp(2.1rem,1.9rem+0.8vw,2.6rem)] h-[clamp(2.1rem,1.9rem+0.8vw,2.6rem)]"
                 fallbackToStitch
                 className="ring-2 ring-light-secondary dark:ring-dark-secondary"
               />
               <span
-                className={`absolute -bottom-0.5 -right-0.5 w-[clamp(0.85rem,0.78rem+0.25vw,1.05rem)] h-[clamp(0.85rem,0.78rem+0.25vw,1.05rem)] rounded-full flex items-center justify-center ${
+                className={`absolute -bottom-0.5 -right-0.5 w-[clamp(0.9rem,0.82rem+0.25vw,1.1rem)] h-[clamp(0.9rem,0.82rem+0.25vw,1.1rem)] rounded-full flex items-center justify-center ${
                   oppVoiceOn
                     ? 'bg-light-primary text-light-on-primary'
                     : 'bg-light-surface-container-highest text-light-on-surface-variant'
                 }`}
               >
                 <span
-                  className="material-symbols-outlined !text-[clamp(0.58rem,0.52rem+0.2vw,0.72rem)] leading-none"
+                  className="material-symbols-outlined !text-[clamp(0.62rem,0.56rem+0.2vw,0.75rem)] leading-none"
                   aria-hidden="true"
                 >
                   {oppVoiceOn ? 'mic' : 'mic_off'}
@@ -899,13 +1012,21 @@ export function CarromBoardCanvas({
             </div>
             <div className="flex flex-col min-w-0 leading-snug gap-[1px]">
               <div className="flex items-center gap-[clamp(0.25rem,0.9vw,0.4rem)]">
-                <span className="font-title text-[clamp(0.84rem,0.78rem+0.25vw,0.98rem)] text-light-on-surface dark:text-dark-on-surface truncate">
+                <span
+                  className={`shrink-0 w-3 h-3 rounded-full border ${
+                    oppColor === 'white'
+                      ? 'bg-[#FFFDF8] border-[#B29B7E]'
+                      : 'bg-[#1D211F] border-[#585D59]'
+                  }`}
+                  title={oppColor === 'white' ? 'White pieces' : 'Black pieces'}
+                />
+                <span className="font-title text-[clamp(0.9rem,0.84rem+0.28vw,1.06rem)] text-light-on-surface dark:text-dark-on-surface truncate">
                   {oppName}
                 </span>
                 {oppVoiceSpeaking ? (
-                  <span className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-[clamp(0.64rem,0.6rem+0.16vw,0.75rem)] leading-none animate-pulse">
+                  <span className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-[clamp(0.68rem,0.63rem+0.18vw,0.78rem)] leading-none animate-pulse">
                     <span
-                      className="material-symbols-outlined !text-[clamp(0.72rem,0.68rem+0.16vw,0.85rem)] leading-none"
+                      className="material-symbols-outlined !text-[clamp(0.76rem,0.7rem+0.18vw,0.88rem)] leading-none"
                       aria-hidden="true"
                     >
                       graphic_eq
@@ -913,13 +1034,13 @@ export function CarromBoardCanvas({
                     <span>Speaking</span>
                   </span>
                 ) : voiceState.status === 'connecting' && room.opponentType === 'pvp' ? (
-                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant font-label text-[clamp(0.62rem,0.58rem+0.15vw,0.72rem)] leading-none">
+                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant font-label text-[clamp(0.66rem,0.62rem+0.16vw,0.76rem)] leading-none">
                     Voice syncing...
                   </span>
                 ) : oppVoiceOn ? (
-                  <span className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-[clamp(0.64rem,0.6rem+0.16vw,0.75rem)] leading-none">
+                  <span className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-[clamp(0.68rem,0.63rem+0.18vw,0.78rem)] leading-none">
                     <span
-                      className="material-symbols-outlined !text-[clamp(0.72rem,0.68rem+0.16vw,0.85rem)] leading-none"
+                      className="material-symbols-outlined !text-[clamp(0.76rem,0.7rem+0.18vw,0.88rem)] leading-none"
                       aria-hidden="true"
                     >
                       graphic_eq
@@ -928,32 +1049,83 @@ export function CarromBoardCanvas({
                   </span>
                 ) : null}
                 {activeShooter === oppRole && (
-                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-secondary/15 text-light-secondary dark:text-dark-secondary font-mono text-[clamp(0.64rem,0.6rem+0.16vw,0.75rem)] leading-none tabular-nums">
+                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-secondary/15 text-light-secondary dark:text-dark-secondary font-mono text-[clamp(0.68rem,0.63rem+0.18vw,0.78rem)] leading-none tabular-nums">
                     {oppActionLabel ? `${oppActionLabel} · ${secText}` : secText}
                   </span>
                 )}
               </div>
-              <span className="font-body text-[clamp(0.7rem,0.66rem+0.18vw,0.82rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+              <span className="font-body text-[clamp(0.76rem,0.71rem+0.2vw,0.88rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
                 {oppSideLabel}
               </span>
             </div>
           </div>
 
           <div className="flex flex-col items-end shrink-0 leading-none">
-            <span className="font-headline text-[clamp(1rem,0.92rem+0.35vw,1.25rem)] text-light-on-surface dark:text-dark-on-surface tabular-nums">
+            <span className="font-headline text-[clamp(1.1rem,1rem+0.36vw,1.35rem)] text-light-on-surface dark:text-dark-on-surface tabular-nums">
               {oppScore}
             </span>
-            <span className="font-label text-[clamp(0.64rem,0.6rem+0.15vw,0.75rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <span className="font-label text-[clamp(0.68rem,0.64rem+0.16vw,0.78rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant">
               pts
             </span>
           </div>
         </div>
       </header>
 
-      {/* Full-Bleed 1:1 Carrom Board */}
-      <main className="relative flex-1 min-h-0 flex flex-col items-center justify-center gap-[clamp(0.25rem,0.75svh,0.45rem)]">
+      {/* Enlarged 1:1 Carrom Board + Turn & Low-Time Notification Overlay */}
+      <main className="relative flex-1 min-h-0 flex flex-col items-center justify-center gap-[clamp(0.2rem,0.6svh,0.4rem)]">
+        {/* Per-Turn Banner / Time Ending Alert / Live Floating Emoji Reaction */}
+        {(turnNotice || isTimeLow || floatingEmoji) && (
+          <div
+            className="pointer-events-none absolute top-1 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1 w-[min(92%,360px)]"
+            aria-live="polite"
+          >
+            {isTimeLow && (
+              <div
+                className={`px-3 py-1 rounded-full shadow-lg font-label text-[clamp(0.78rem,0.72rem+0.25vw,0.92rem)] font-bold flex items-center gap-1.5 animate-pulse ${
+                  isMyTurn
+                    ? 'bg-light-error text-white'
+                    : 'bg-warning text-white'
+                }`}
+              >
+                <span className="material-symbols-outlined !text-[1rem]" aria-hidden="true">
+                  alarm
+                </span>
+                <span>
+                  {isMyTurn
+                    ? `Time ending! 0:${String(shotSeconds).padStart(2, '0')} — Shoot now!`
+                    : `${oppName}'s time ending · 0:${String(shotSeconds).padStart(2, '0')}`}
+                </span>
+              </div>
+            )}
+
+            {turnNotice && !isTimeLow && (
+              <div
+                className={`px-3.5 py-1 rounded-full shadow-md font-label text-[clamp(0.8rem,0.74rem+0.26vw,0.95rem)] font-semibold flex items-center gap-1.5 ${
+                  turnNotice.isMyTurn
+                    ? 'bg-light-primary text-light-on-primary'
+                    : 'bg-light-surface-container-lowest/95 dark:bg-dark-surface-container/95 text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant/40'
+                }`}
+              >
+                <span className="material-symbols-outlined !text-[1rem]" aria-hidden="true">
+                  {turnNotice.isMyTurn ? 'adjust' : 'hourglass_top'}
+                </span>
+                <span className="truncate">{turnNotice.text}</span>
+              </div>
+            )}
+
+            {floatingEmoji && (
+              <div className="px-3 py-1 rounded-full bg-light-surface-container-lowest/95 dark:bg-dark-surface-container/95 border border-light-primary/35 shadow-md flex items-center gap-1.5">
+                <span className="text-[1.25rem] leading-none">{floatingEmoji.emoji}</span>
+                <span className="font-label text-[clamp(0.76rem,0.71rem+0.2vw,0.88rem)] text-light-on-surface dark:text-dark-on-surface">
+                  {floatingEmoji.fromMe ? 'You' : floatingEmoji.senderName}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
         <div
-          className="w-[min(100%,46dvh,calc(100dvh-17rem))] sm:w-[min(100%,49dvh,calc(100dvh-17.25rem))] min-w-[196px] aspect-square rounded-xl p-[clamp(0.32rem,0.85vw,0.55rem)] shadow-md flex items-center justify-center transition-colors duration-state-change ease-state-change"
+          className="w-[min(97vw,54dvh,calc(100dvh-15.4rem))] sm:w-[min(95%,57dvh,calc(100dvh-15.6rem))] min-w-[210px] aspect-square rounded-xl p-[clamp(0.28rem,0.75vw,0.5rem)] shadow-md flex items-center justify-center transition-colors duration-state-change ease-state-change"
           style={{ backgroundColor: theme.frame }}
         >
           <div className="relative w-full h-full rounded-lg bg-board-wood shadow-inner overflow-hidden flex items-center justify-center">
@@ -1041,14 +1213,14 @@ export function CarromBoardCanvas({
                     <line x1="526" y1="526" x2="431" y2="431" strokeWidth="2.2" opacity="0.58" />
                     <circle cx="427" cy="427" r="7" strokeWidth="1.8" opacity="0.58" />
 
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="90" strokeWidth="2.4" opacity="0.7" />
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="80" fill="#E3C89E" fillOpacity="0.35" stroke="none" />
+                    <circle cx={CENTER_X} cy={CENTER_Y} r="96" strokeWidth="2.4" opacity="0.7" />
+                    <circle cx={CENTER_X} cy={CENTER_Y} r="86" fill="#E3C89E" fillOpacity="0.35" stroke="none" />
                     <polygon
-                      points="300,218 318,278 378,300 318,322 300,382 282,322 222,300 282,278"
+                      points="300,212 319,276 382,300 319,324 300,388 281,324 218,300 281,276"
                       strokeWidth="1.9"
                       opacity="0.45"
                     />
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="25" strokeWidth="2.2" opacity="0.65" />
+                    <circle cx={CENTER_X} cy={CENTER_Y} r="27" strokeWidth="2.2" opacity="0.65" />
                   </g>
                 )}
 
@@ -1059,20 +1231,20 @@ export function CarromBoardCanvas({
                     <line x1="74" y1="526" x2="173" y2="427" strokeWidth="2.2" opacity="0.62" />
                     <line x1="526" y1="526" x2="427" y2="427" strokeWidth="2.2" opacity="0.62" />
 
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="90" strokeWidth="2.4" opacity="0.75" />
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="76" strokeWidth="1.8" opacity="0.5" />
-                    <rect x="244" y="244" width="112" height="112" strokeWidth="2" opacity="0.65" />
+                    <circle cx={CENTER_X} cy={CENTER_Y} r="96" strokeWidth="2.4" opacity="0.75" />
+                    <circle cx={CENTER_X} cy={CENTER_Y} r="80" strokeWidth="1.8" opacity="0.5" />
+                    <rect x="242" y="242" width="116" height="116" strokeWidth="2" opacity="0.65" />
                     <rect
-                      x="244"
-                      y="244"
-                      width="112"
-                      height="112"
+                      x="242"
+                      y="242"
+                      width="116"
+                      height="116"
                       transform={`rotate(45 ${CENTER_X} ${CENTER_Y})`}
                       strokeWidth="2"
                       opacity="0.65"
                     />
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="42" strokeWidth="1.8" opacity="0.55" />
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="24" strokeWidth="2.2" opacity="0.75" />
+                    <circle cx={CENTER_X} cy={CENTER_Y} r="44" strokeWidth="1.8" opacity="0.55" />
+                    <circle cx={CENTER_X} cy={CENTER_Y} r="25" strokeWidth="2.2" opacity="0.75" />
                   </g>
                 )}
 
@@ -1087,69 +1259,69 @@ export function CarromBoardCanvas({
                     <line x1="526" y1="526" x2="427" y2="427" strokeWidth="2.2" opacity="0.62" />
                     <polygon points="422,422 440,428 428,440" fill="currentColor" opacity="0.7" />
 
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="90" strokeWidth="2.4" opacity="0.75" />
+                    <circle cx={CENTER_X} cy={CENTER_Y} r="96" strokeWidth="2.4" opacity="0.75" />
                     <g opacity="0.72" strokeWidth="2">
                       {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
                         <path
                           key={deg}
-                          d="M300,214 Q322,257 300,300 Q278,257 300,214 Z"
+                          d="M300,208 Q324,254 300,300 Q276,254 300,208 Z"
                           transform={`rotate(${deg} ${CENTER_X} ${CENTER_Y})`}
                         />
                       ))}
                     </g>
-                    <circle cx={CENTER_X} cy={CENTER_Y} r="25" strokeWidth="2.2" opacity="0.8" />
+                    <circle cx={CENTER_X} cy={CENTER_Y} r="27" strokeWidth="2.2" opacity="0.8" />
                   </g>
                 )}
 
                 {/* Top & Bottom Baselines */}
                 <rect
                   x={BASELINE_X_MIN}
-                  y={BASELINE_GUEST_Y - 12}
+                  y={BASELINE_GUEST_Y - 14}
                   width={BASELINE_X_MAX - BASELINE_X_MIN}
-                  height={24}
-                  rx={12}
-                  strokeWidth="2.2"
+                  height={28}
+                  rx={14}
+                  strokeWidth="2.4"
                   opacity="0.75"
                 />
-                <circle cx={BASELINE_X_MIN} cy={BASELINE_GUEST_Y} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="2" />
-                <circle cx={BASELINE_X_MAX} cy={BASELINE_GUEST_Y} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="2" />
+                <circle cx={BASELINE_X_MIN} cy={BASELINE_GUEST_Y} r={12.5} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="2" />
+                <circle cx={BASELINE_X_MAX} cy={BASELINE_GUEST_Y} r={12.5} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="2" />
 
                 <rect
                   x={BASELINE_X_MIN}
-                  y={BASELINE_HOST_Y - 12}
+                  y={BASELINE_HOST_Y - 14}
                   width={BASELINE_X_MAX - BASELINE_X_MIN}
-                  height={24}
-                  rx={12}
-                  strokeWidth="2.2"
+                  height={28}
+                  rx={14}
+                  strokeWidth="2.4"
                   opacity="0.75"
                 />
-                <circle cx={BASELINE_X_MIN} cy={BASELINE_HOST_Y} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="2" />
-                <circle cx={BASELINE_X_MAX} cy={BASELINE_HOST_Y} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="2" />
+                <circle cx={BASELINE_X_MIN} cy={BASELINE_HOST_Y} r={12.5} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="2" />
+                <circle cx={BASELINE_X_MAX} cy={BASELINE_HOST_Y} r={12.5} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="2" />
 
                 {/* Left & Right Baselines */}
                 <rect
-                  x={FRAME_WIDTH + 48}
+                  x={FRAME_WIDTH + 44}
                   y={BASELINE_X_MIN}
-                  width={24}
+                  width={26}
                   height={BASELINE_X_MAX - BASELINE_X_MIN}
-                  rx={12}
+                  rx={13}
                   strokeWidth="2"
                   opacity="0.52"
                 />
-                <circle cx={FRAME_WIDTH + 60} cy={BASELINE_X_MIN} r={10} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
-                <circle cx={FRAME_WIDTH + 60} cy={BASELINE_X_MAX} r={10} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
+                <circle cx={FRAME_WIDTH + 57} cy={BASELINE_X_MIN} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
+                <circle cx={FRAME_WIDTH + 57} cy={BASELINE_X_MAX} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
 
                 <rect
-                  x={BOARD_SIZE - FRAME_WIDTH - 72}
+                  x={BOARD_SIZE - FRAME_WIDTH - 70}
                   y={BASELINE_X_MIN}
-                  width={24}
+                  width={26}
                   height={BASELINE_X_MAX - BASELINE_X_MIN}
-                  rx={12}
+                  rx={13}
                   strokeWidth="2"
                   opacity="0.52"
                 />
-                <circle cx={BOARD_SIZE - FRAME_WIDTH - 60} cy={BASELINE_X_MIN} r={10} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
-                <circle cx={BOARD_SIZE - FRAME_WIDTH - 60} cy={BASELINE_X_MAX} r={10} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
+                <circle cx={BOARD_SIZE - FRAME_WIDTH - 57} cy={BASELINE_X_MIN} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
+                <circle cx={BOARD_SIZE - FRAME_WIDTH - 57} cy={BASELINE_X_MAX} r={11} fill={theme.dotFill} stroke={theme.stroke} strokeWidth="1.8" />
               </g>
 
               {/* All Carrom Discs */}
@@ -1334,9 +1506,9 @@ export function CarromBoardCanvas({
                 transform={`translate(${strikerView.x}, ${strikerView.y})`}
                 className={isMyTurn && !isAnimating ? 'cursor-grab active:cursor-grabbing' : ''}
               >
-                <circle cx="0" cy="0" r={STRIKER_RADIUS + 14} fill="transparent" />
+                <circle cx="0" cy="0" r={STRIKER_RADIUS + 18} fill="transparent" />
                 {isMyTurn && !isAnimating && (
-                  <circle cx="0" cy="0" r={STRIKER_RADIUS + 3} fill="#FFC72C" fillOpacity="0.35" />
+                  <circle cx="0" cy="0" r={STRIKER_RADIUS + 4} fill="#FFC72C" fillOpacity="0.38" />
                 )}
                 <circle
                   cx="0"
@@ -1344,7 +1516,7 @@ export function CarromBoardCanvas({
                   r={STRIKER_RADIUS}
                   fill="#FAFDF8"
                   stroke="#005235"
-                  strokeWidth="3.6"
+                  strokeWidth="3.8"
                 />
                 <circle
                   cx="0"
@@ -1352,7 +1524,7 @@ export function CarromBoardCanvas({
                   r={STRIKER_RADIUS * 0.68}
                   fill="none"
                   stroke="#C85A32"
-                  strokeWidth="2.2"
+                  strokeWidth="2.4"
                 />
                 <circle cx="0" cy="0" r={STRIKER_RADIUS * 0.32} fill="#1A6B4A" />
               </g>
@@ -1361,9 +1533,9 @@ export function CarromBoardCanvas({
         </div>
 
         {/* Striker Position Rail + Power Readout */}
-        <div className="w-full rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low px-[clamp(0.55rem,2vw,0.85rem)] py-[clamp(0.25rem,0.65svh,0.45rem)] flex items-center gap-gutter-sm">
-          <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            {isMyTurn ? 'Slide' : `${oppName}`}
+        <div className="w-full rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low px-[clamp(0.55rem,2vw,0.9rem)] py-[clamp(0.22rem,0.55svh,0.4rem)] flex items-center gap-gutter-sm">
+          <span className="font-label text-[clamp(0.74rem,0.69rem+0.2vw,0.88rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+            {isMyTurn ? 'Slide' : oppName}
           </span>
           <input
             type="range"
@@ -1375,7 +1547,7 @@ export function CarromBoardCanvas({
             aria-label="Position striker along baseline"
             className="w-full touch-pan-x accent-light-primary cursor-pointer disabled:opacity-50"
           />
-          <span className="font-mono text-label-md text-light-primary dark:text-dark-primary tabular-nums w-12 text-right shrink-0">
+          <span className="font-mono text-[clamp(0.8rem,0.75rem+0.22vw,0.95rem)] text-light-primary dark:text-dark-primary tabular-nums w-14 text-right shrink-0 font-semibold">
             {aimState.dragging && aimState.powerPct === 0
               ? 'Cancel'
               : `${Math.round(shownAim.powerPct)}%`}
@@ -1383,44 +1555,44 @@ export function CarromBoardCanvas({
         </div>
       </main>
 
-      {/* Bottom Player HUD + Live Voice & Emoji Bar */}
-      <footer className="flex flex-col gap-[clamp(0.2rem,0.6svh,0.38rem)] shrink-0">
-        <div className="flex items-center justify-between gap-gutter-sm px-0.5">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container shadow-sm min-w-0">
-            <span className="text-body-md shrink-0 leading-none" aria-hidden="true">
+      {/* Bottom Commentary Screen + 10 Emoji Reactions + Player HUD */}
+      <footer className="flex flex-col gap-[clamp(0.2rem,0.55svh,0.35rem)] shrink-0">
+        {/* Larger Commentary Banner & Urgent Timer Chip */}
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <div className="flex-1 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container shadow-sm border border-light-outline-variant/25 dark:border-dark-outline-variant/25 min-w-0">
+            <span
+              className="text-[clamp(1.15rem,1.02rem+0.45vw,1.45rem)] shrink-0 leading-none"
+              aria-hidden="true"
+            >
               {reactionToast.emoji}
             </span>
-            <span className="font-label text-label-sm text-light-on-surface dark:text-dark-on-surface truncate">
+            <span className="font-title text-[clamp(0.84rem,0.78rem+0.3vw,1.04rem)] font-semibold text-light-on-surface dark:text-dark-on-surface leading-snug line-clamp-2">
               {reactionToast.text}
             </span>
           </div>
 
-          <div className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low">
+          <div
+            className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-mono transition-colors ${
+              isTimeLow
+                ? 'bg-light-error text-white shadow-sm animate-pulse'
+                : 'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary'
+            }`}
+          >
             <span
-              className={`material-symbols-outlined text-body-sm ${
-                shotSeconds <= 5
-                  ? 'text-light-secondary dark:text-dark-secondary'
-                  : 'text-light-primary dark:text-dark-primary'
-              }`}
+              className="material-symbols-outlined !text-[clamp(0.95rem,0.88rem+0.24vw,1.1rem)]"
               aria-hidden="true"
             >
-              timer
+              {isTimeLow ? 'alarm' : 'timer'}
             </span>
-            <span
-              className={`font-mono text-label-sm tabular-nums ${
-                shotSeconds <= 5
-                  ? 'text-light-secondary dark:text-dark-secondary'
-                  : 'text-light-primary dark:text-dark-primary'
-              }`}
-            >
+            <span className="text-[clamp(0.82rem,0.76rem+0.22vw,0.96rem)] font-bold tabular-nums">
               {secText}
             </span>
           </div>
         </div>
 
-        {/* Quick Emoji Reaction Tray */}
+        {/* Expanded 10-Emoji Reaction Tray for Both Players */}
         <div
-          className="rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low px-1.5 py-0.5 flex items-center justify-between gap-1"
+          className="rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low px-1.5 py-0.5 flex items-center gap-0.5 overflow-x-auto touch-pan-x"
           aria-label="Emoji reactions"
         >
           {QUICK_EMOJIS.map((item) => (
@@ -1429,7 +1601,8 @@ export function CarromBoardCanvas({
               type="button"
               onClick={() => handleEmojiClick(item.emoji, item.label)}
               aria-label={`Send ${item.label}`}
-              className="flex-1 py-[clamp(0.2rem,0.55svh,0.38rem)] rounded-lg hover:bg-light-surface-container-lowest dark:hover:bg-dark-surface-container text-[clamp(0.95rem,0.85rem+0.4vw,1.25rem)] leading-none transition-transform active:scale-90"
+              title={item.label}
+              className="shrink-0 min-w-[clamp(2.15rem,9.2vw,2.75rem)] flex-1 py-[clamp(0.18rem,0.45svh,0.34rem)] rounded-lg hover:bg-light-surface-container-lowest dark:hover:bg-dark-surface-container text-[clamp(1.12rem,1rem+0.42vw,1.4rem)] leading-none transition-transform active:scale-90"
             >
               {item.emoji}
             </button>
@@ -1438,7 +1611,7 @@ export function CarromBoardCanvas({
 
         {/* Current Player & Live Mic Control */}
         <div
-          className={`rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container px-[clamp(0.6rem,2vw,0.9rem)] py-[clamp(0.38rem,0.9svh,0.58rem)] shadow-sm flex items-center justify-between gap-[clamp(0.4rem,1.4vw,0.65rem)] transition-all duration-state-change ease-state-change ${
+          className={`rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container px-[clamp(0.6rem,2vw,0.95rem)] py-[clamp(0.32rem,0.8svh,0.52rem)] shadow-sm flex items-center justify-between gap-[clamp(0.4rem,1.4vw,0.65rem)] transition-all duration-state-change ease-state-change ${
             isMyTurn ? 'ring-2 ring-light-primary dark:ring-dark-primary' : ''
           }`}
         >
@@ -1446,22 +1619,30 @@ export function CarromBoardCanvas({
             <PlayerAvatar
               src={myPhoto}
               name={myName}
-              sizeClass="w-[clamp(2rem,1.8rem+0.8vw,2.45rem)] h-[clamp(2rem,1.8rem+0.8vw,2.45rem)]"
+              sizeClass="w-[clamp(2.1rem,1.9rem+0.8vw,2.6rem)] h-[clamp(2.1rem,1.9rem+0.8vw,2.6rem)]"
               fallbackToStitch
               className="ring-2 ring-light-primary dark:ring-dark-primary"
             />
             <div className="flex flex-col min-w-0 leading-snug gap-[1px]">
               <div className="flex items-center gap-[clamp(0.25rem,0.9vw,0.4rem)]">
-                <span className="font-title text-[clamp(0.84rem,0.78rem+0.25vw,0.98rem)] text-light-on-surface dark:text-dark-on-surface truncate">
+                <span
+                  className={`shrink-0 w-3 h-3 rounded-full border ${
+                    myColor === 'white'
+                      ? 'bg-[#FFFDF8] border-[#B29B7E]'
+                      : 'bg-[#1D211F] border-[#585D59]'
+                  }`}
+                  title={myColor === 'white' ? 'White pieces' : 'Black pieces'}
+                />
+                <span className="font-title text-[clamp(0.9rem,0.84rem+0.28vw,1.06rem)] text-light-on-surface dark:text-dark-on-surface truncate">
                   You ({myName})
                 </span>
                 {isMyTurn && (
-                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary font-label text-[clamp(0.64rem,0.6rem+0.16vw,0.75rem)] leading-none">
+                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary font-label text-[clamp(0.68rem,0.63rem+0.18vw,0.78rem)] leading-none">
                     Your Turn
                   </span>
                 )}
               </div>
-              <span className="font-body text-[clamp(0.7rem,0.66rem+0.18vw,0.82rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+              <span className="font-body text-[clamp(0.76rem,0.71rem+0.2vw,0.88rem)] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
                 {mySideLabel} · {myScore} pts
               </span>
             </div>
@@ -1483,7 +1664,7 @@ export function CarromBoardCanvas({
                 ? 'Mute microphone'
                 : 'Unmute microphone'
             }
-            className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-[clamp(0.25rem,0.65svh,0.42rem)] rounded-full font-label text-[clamp(0.7rem,0.66rem+0.18vw,0.82rem)] shadow-sm active:scale-95 transition-transform duration-state-change ease-state-change ${
+            className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-[clamp(0.25rem,0.65svh,0.42rem)] rounded-full font-label text-[clamp(0.74rem,0.69rem+0.18vw,0.86rem)] shadow-sm active:scale-95 transition-transform duration-state-change ease-state-change ${
               voiceState.status === 'mic-denied'
                 ? 'bg-warning text-white'
                 : micActive
@@ -1492,7 +1673,7 @@ export function CarromBoardCanvas({
             }`}
           >
             <span
-              className={`material-symbols-outlined !text-[clamp(0.85rem,0.78rem+0.22vw,1.05rem)] leading-none ${
+              className={`material-symbols-outlined !text-[clamp(0.88rem,0.8rem+0.22vw,1.08rem)] leading-none ${
                 voiceState.isLocalSpeaking ? 'animate-pulse' : ''
               }`}
               aria-hidden="true"
@@ -1517,6 +1698,131 @@ export function CarromBoardCanvas({
           </button>
         </div>
       </footer>
+
+      {/* Match Start V/S & Random Assigned Color Pop-Up Notice */}
+      {showVsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="vs-color-modal-title"
+          onClick={() => setShowVsModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[clamp(20rem,92vw,26rem)] rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface shadow-2xl border border-light-outline-variant/40 dark:border-dark-outline-variant/40 p-[clamp(1rem,3.5vw,1.5rem)] flex flex-col gap-4"
+          >
+            <div className="text-center flex flex-col gap-1">
+              <span className="font-label text-label-sm uppercase tracking-wider text-light-primary dark:text-dark-primary">
+                {formatModeLabel(room.mode)} · Disc Color Draw
+              </span>
+              <h2
+                id="vs-color-modal-title"
+                className="font-headline text-[clamp(1.25rem,1.1rem+0.6vw,1.55rem)] font-bold"
+              >
+                Matchup &amp; Assigned Pieces
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+              {/* Your Card */}
+              <div className="rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low p-3 flex flex-col items-center text-center gap-2 border border-light-primary/35 dark:border-dark-primary/35">
+                <PlayerAvatar
+                  src={myPhoto}
+                  name={myName}
+                  sizeClass="w-14 h-14"
+                  fallbackToStitch
+                  className="ring-2 ring-light-primary dark:ring-dark-primary"
+                />
+                <div className="flex flex-col min-w-0 w-full">
+                  <span className="font-label text-label-sm text-light-primary dark:text-dark-primary">
+                    YOU
+                  </span>
+                  <span className="font-title text-title-md truncate">{myName}</span>
+                </div>
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container shadow-xs">
+                  <span
+                    className={`w-4 h-4 rounded-full border-2 shrink-0 ${
+                      myColor === 'white'
+                        ? 'bg-[#FFFDF8] border-[#B29B7E]'
+                        : 'bg-[#1D211F] border-[#585D59]'
+                    }`}
+                  />
+                  <span className="font-label text-label-md font-bold">
+                    {myColor === 'white' ? 'White' : 'Black'}
+                  </span>
+                </div>
+                {myColor === 'white' && (
+                  <span className="font-label text-[0.72rem] text-light-primary dark:text-dark-primary font-semibold">
+                    Breaks First!
+                  </span>
+                )}
+              </div>
+
+              {/* V/S Emblem */}
+              <div className="flex flex-col items-center justify-center px-1">
+                <span className="w-11 h-11 rounded-full bg-light-secondary text-light-on-secondary font-display font-bold text-base flex items-center justify-center shadow-md">
+                  V/S
+                </span>
+              </div>
+
+              {/* Opponent Card */}
+              <div className="rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low p-3 flex flex-col items-center text-center gap-2 border border-light-secondary/35 dark:border-dark-secondary/35">
+                <PlayerAvatar
+                  src={oppPhoto}
+                  name={oppName}
+                  sizeClass="w-14 h-14"
+                  fallbackToStitch
+                  className="ring-2 ring-light-secondary dark:ring-dark-secondary"
+                />
+                <div className="flex flex-col min-w-0 w-full">
+                  <span className="font-label text-label-sm text-light-secondary dark:text-dark-secondary">
+                    OPPONENT
+                  </span>
+                  <span className="font-title text-title-md truncate">{oppName}</span>
+                </div>
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container shadow-xs">
+                  <span
+                    className={`w-4 h-4 rounded-full border-2 shrink-0 ${
+                      oppColor === 'white'
+                        ? 'bg-[#FFFDF8] border-[#B29B7E]'
+                        : 'bg-[#1D211F] border-[#585D59]'
+                    }`}
+                  />
+                  <span className="font-label text-label-md font-bold">
+                    {oppColor === 'white' ? 'White' : 'Black'}
+                  </span>
+                </div>
+                {oppColor === 'white' && (
+                  <span className="font-label text-[0.72rem] text-light-secondary dark:text-dark-secondary font-semibold">
+                    Breaks First
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <p className="text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {room.mode === 'freestyle'
+                ? `Random draw complete! ${
+                    myColor === 'white' ? 'You' : oppName
+                  } break first · Score 120 pts to win.`
+                : `You have been randomly assigned ${
+                    myColor === 'white' ? 'White' : 'Black'
+                  } discs. ${
+                    myColor === 'white' ? 'You break first!' : `${oppName} breaks first.`
+                  }`}
+            </p>
+
+            <button
+              type="button"
+              onClick={() => setShowVsModal(false)}
+              className="w-full py-3 rounded-xl bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container active:scale-[0.98] transition-transform"
+            >
+              Let&apos;s Play
+            </button>
+          </div>
+        </div>
+      )}
 
       {showExitConfirm && (
         <div

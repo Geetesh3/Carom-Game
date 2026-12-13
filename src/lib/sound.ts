@@ -126,6 +126,47 @@ class SoundEffects {
     });
   }
 
+  public playTurnNotify(isMyTurn: boolean) {
+    if (isMyTurn) {
+      this.vibrate(25);
+    }
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = isMyTurn ? [587.33, 880] : [440];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.06);
+      gain.gain.setValueAtTime(0.08 * this.volume, now + i * 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.06 + 0.14);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.06);
+      osc.stop(now + i * 0.06 + 0.15);
+    });
+  }
+
+  public playCountdownTick(urgent: boolean) {
+    if (urgent) {
+      this.vibrate(15);
+    }
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = urgent ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(urgent ? 920 : 680, now);
+    gain.gain.setValueAtTime((urgent ? 0.095 : 0.055) * this.volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
   public playVictory() {
     this.vibrate([30, 40, 60]);
     const ctx = this.getContext();

@@ -96,7 +96,7 @@ service cloud.firestore {
           'roomCode', 'mode', 'boardStyle', 'discStyle', 'isPrivate', 'styleFinalized',
           'opponentType', 'status',
           'hostUid', 'hostName', 'hostPhoto', 'guestUid', 'guestName', 'guestPhoto',
-          'currentTurn', 'hostScore', 'guestScore', 'hostPocketed', 'guestPocketed',
+          'hostColor', 'currentTurn', 'hostScore', 'guestScore', 'hostPocketed', 'guestPocketed',
           'queenStatus', 'winnerRole', 'winReason', 'lastShotSummary',
           'turnCount', 'voiceLive', 'rematchHostReady', 'rematchGuestReady',
           'boardState', 'createdAt', 'updatedAt'
@@ -115,6 +115,7 @@ service cloud.firestore {
         && data.guestUid is string && data.guestUid.size() <= 128
         && data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 60
         && (!('guestPhoto' in data) || (data.guestPhoto is string && data.guestPhoto.size() <= 32768))
+        && (!('hostColor' in data) || data.hostColor in ['white', 'black'])
         && data.currentTurn in ['host', 'guest']
         && data.hostScore is int && data.hostScore >= 0 && data.hostScore <= 500
         && data.guestScore is int && data.guestScore >= 0 && data.guestScore <= 500
@@ -310,7 +311,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'mode', 'boardStyle', 'discStyle', 'isPrivate', 'styleFinalized',
           'opponentType', 'guestUid', 'guestName', 'guestPhoto',
-          'status', 'boardState', 'lastShotSummary', 'voiceLive', 'updatedAt'
+          'hostColor', 'currentTurn', 'status', 'boardState', 'lastShotSummary', 'voiceLive', 'updatedAt'
         ]);
     }
 
@@ -362,7 +363,7 @@ service cloud.firestore {
         && incoming().rematchHostReady == false
         && incoming().rematchGuestReady == false
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'currentTurn', 'hostScore', 'guestScore',
+          'status', 'hostColor', 'currentTurn', 'hostScore', 'guestScore',
           'hostPocketed', 'guestPocketed', 'queenStatus', 'winnerRole',
           'winReason', 'lastShotSummary', 'turnCount',
           'rematchHostReady', 'rematchGuestReady', 'boardState', 'updatedAt'

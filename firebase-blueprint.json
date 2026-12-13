@@ -182,6 +182,10 @@
           "type": "string",
           "maxLength": 32768
         },
+        "hostColor": {
+          "type": "string",
+          "enum": ["white", "black"]
+        },
         "currentTurn": {
           "type": "string",
           "enum": ["host", "guest"]

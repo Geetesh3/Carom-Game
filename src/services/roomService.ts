@@ -27,6 +27,7 @@ import {
   type GameMode,
   type MatchRecord,
   type OpponentType,
+  type PlayerColor,
   type PlayerPublicStats,
   type PlayerRole,
   type RoomDocument,
@@ -283,6 +284,8 @@ export async function createRoom(params: {
 
   const hostName = sanitizeName(user.displayName, 'Vikram');
   const hostPhoto = sanitizePhoto(photoURL || user.photoURL);
+  const hostColor: PlayerColor = Math.random() < 0.5 ? 'white' : 'black';
+  const openingTurn: PlayerRole = hostColor === 'white' ? 'host' : 'guest';
   const initialBoard = createInitialBoard(mode);
   const status =
     opponentType === 'bot' && startImmediately
@@ -306,7 +309,8 @@ export async function createRoom(params: {
     guestUid: opponentType === 'bot' ? 'BOT_TARA' : '',
     guestName: opponentType === 'bot' ? 'Tara' : 'Open Seat',
     guestPhoto: opponentType === 'bot' ? STITCH_TARA_AVATAR_URL : '',
-    currentTurn: 'host' as const,
+    hostColor,
+    currentTurn: openingTurn,
     hostScore: 0,
     guestScore: 0,
     hostPocketed: 0,
@@ -316,7 +320,9 @@ export async function createRoom(params: {
     winReason: '',
     lastShotSummary:
       opponentType === 'bot'
-        ? 'Break shot ready — sink white pieces'
+        ? hostColor === 'white'
+          ? 'You got White — break shot ready!'
+          : 'Tara got White — Tara breaks first!'
         : 'Waiting for opponent to join room',
     turnCount: 0,
     voiceLive: true,
@@ -379,7 +385,14 @@ export async function updateRoomSetup(
   if (updates.status) {
     patch.status = updates.status;
     if (updates.status === 'playing') {
-      patch.lastShotSummary = 'Match started — break shot ready';
+      const nextHostColor: PlayerColor = Math.random() < 0.5 ? 'white' : 'black';
+      const openingTurn: PlayerRole = nextHostColor === 'white' ? 'host' : 'guest';
+      patch.hostColor = nextHostColor;
+      patch.currentTurn = openingTurn;
+      patch.lastShotSummary =
+        nextHostColor === 'white'
+          ? 'Host assigned White — break shot ready!'
+          : 'Challenger assigned White — break shot ready!';
     }
   }
 
@@ -569,9 +582,13 @@ export async function voteOrResetRematch(params: {
 
   try {
     if (otherReady) {
+      const nextHostColor: PlayerColor = Math.random() < 0.5 ? 'white' : 'black';
+      const openingTurn: PlayerRole = nextHostColor === 'white' ? 'host' : 'guest';
+      const breakerName = nextHostColor === 'white' ? room.hostName : room.guestName;
       await updateDoc(ref, {
         status: 'playing',
-        currentTurn: 'host',
+        hostColor: nextHostColor,
+        currentTurn: openingTurn,
         hostScore: 0,
         guestScore: 0,
         hostPocketed: 0,
@@ -579,7 +596,7 @@ export async function voteOrResetRematch(params: {
         queenStatus: 'on_board',
         winnerRole: '',
         winReason: '',
-        lastShotSummary: 'Rematch begun — break shot ready',
+        lastShotSummary: `Rematch! ${breakerName} has White and breaks first`,
         turnCount: 0,
         rematchHostReady: false,
         rematchGuestReady: false,

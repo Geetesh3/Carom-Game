@@ -84,6 +84,9 @@ export interface MatchRecord {
   queenStatus: QueenStatus;
   winnerRole: PlayerRole;
   winnerName: string;
+  loserRole?: PlayerRole;
+  loserName?: string;
+  finishType?: 'normal' | 'forfeit';
   winReason: string;
   recordedBy: string;
   createdAt?: unknown;
@@ -95,6 +98,7 @@ export interface PlayerPublicStats {
   photoURL?: string;
   friendCode: string;
   wins: number;
+  losses?: number;
   matchesPlayed: number;
   queensCovered: number;
   totalPoints: number;

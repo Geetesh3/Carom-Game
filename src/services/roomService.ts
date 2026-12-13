@@ -195,6 +195,7 @@ export async function syncUserProfile(user: User): Promise<PlayerPublicStats> {
         photoURL: resolvedPhotoURL,
         friendCode: defaultFriendCode,
         wins: 0,
+        losses: 0,
         matchesPlayed: 0,
         queensCovered: 0,
         totalPoints: 0,
@@ -206,10 +207,15 @@ export async function syncUserProfile(user: User): Promise<PlayerPublicStats> {
       return initialStats;
     } else {
       const friendCode = existingPlayerData?.friendCode || defaultFriendCode;
+      const wins = existingPlayerData?.wins ?? 0;
+      const matchesPlayed = existingPlayerData?.matchesPlayed ?? 0;
+      const losses =
+        existingPlayerData?.losses ?? Math.max(0, matchesPlayed - wins);
       await updateDoc(playerRef, {
         displayName,
         photoURL: resolvedPhotoURL,
         friendCode,
+        losses,
         updatedAt: serverTimestamp(),
       });
       return {
@@ -217,8 +223,9 @@ export async function syncUserProfile(user: User): Promise<PlayerPublicStats> {
         displayName,
         photoURL: resolvedPhotoURL,
         friendCode,
-        wins: existingPlayerData?.wins ?? 0,
-        matchesPlayed: existingPlayerData?.matchesPlayed ?? 0,
+        wins,
+        losses,
+        matchesPlayed,
         queensCovered: existingPlayerData?.queensCovered ?? 0,
         totalPoints: existingPlayerData?.totalPoints ?? 0,
       };
@@ -531,6 +538,7 @@ export async function forfeitRoomMatch(params: {
     room,
     resolution,
     myUid,
+    finishType: 'forfeit',
   });
 }
 
@@ -627,13 +635,18 @@ export async function recordCompletedMatch(params: {
   room: RoomDocument;
   resolution: TurnResolution;
   myUid: string;
+  finishType?: 'normal' | 'forfeit';
 }) {
-  const { room, resolution, myUid } = params;
+  const { room, resolution, myUid, finishType = 'normal' } = params;
   if (resolution.status !== 'finished' || !resolution.winnerRole) return;
 
   const matchId = `${room.roomCode}_${Date.now()}`.replace(/[^a-zA-Z0-9_-]/g, '');
+  const winnerRole = resolution.winnerRole;
+  const loserRole: PlayerRole = winnerRole === 'host' ? 'guest' : 'host';
   const winnerName =
-    resolution.winnerRole === 'host' ? room.hostName : room.guestName;
+    winnerRole === 'host' ? room.hostName : room.guestName;
+  const loserName =
+    loserRole === 'host' ? room.hostName : room.guestName;
 
   try {
     await setDoc(doc(db, 'matches', matchId), {
@@ -651,8 +664,11 @@ export async function recordCompletedMatch(params: {
       hostPocketed: Math.round(resolution.hostPocketed),
       guestPocketed: Math.round(resolution.guestPocketed),
       queenStatus: resolution.nextQueenStatus,
-      winnerRole: resolution.winnerRole,
+      winnerRole,
       winnerName: sanitizeName(winnerName),
+      loserRole,
+      loserName: sanitizeName(loserName),
+      finishType,
       winReason: resolution.winReason.slice(0, 140),
       recordedBy: myUid,
       createdAt: serverTimestamp(),
@@ -686,6 +702,7 @@ export async function recordMyFinishedRoomStats(params: {
   try {
     await updateDoc(doc(db, 'players', myUid), {
       wins: increment(iWon ? 1 : 0),
+      losses: increment(iWon ? 0 : 1),
       matchesPlayed: increment(1),
       queensCovered: increment(iCoveredQueen ? 1 : 0),
       totalPoints: increment(Math.round(myScore)),
@@ -723,12 +740,12 @@ export async function fetchMyRecentMatches(uid: string): Promise<MatchRecord[]> 
     const qHost = query(
       collection(db, 'matches'),
       where('hostUid', '==', uid),
-      limit(15)
+      limit(50)
     );
     const qGuest = query(
       collection(db, 'matches'),
       where('guestUid', '==', uid),
-      limit(15)
+      limit(50)
     );
     const [hostSnap, guestSnap] = await Promise.all([getDocs(qHost), getDocs(qGuest)]);
     const map = new Map<string, MatchRecord>();
@@ -740,7 +757,7 @@ export async function fetchMyRecentMatches(uid: string): Promise<MatchRecord[]> 
         const bt = (b.createdAt as { seconds?: number })?.seconds || 0;
         return bt - at;
       })
-      .slice(0, 10);
+      .slice(0, 30);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'matches');
   }

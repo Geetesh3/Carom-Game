@@ -288,7 +288,7 @@ export function FriendCircleView({
                           {member.displayName}
                         </span>
                         <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                          {member.wins} wins · {member.friendCode}
+                          {member.wins}W – {member.losses ?? Math.max(0, member.matchesPlayed - member.wins)}L · {member.friendCode}
                         </span>
                       </div>
                     </div>

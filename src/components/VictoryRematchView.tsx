@@ -336,9 +336,20 @@ export function VictoryRematchView({
           {/* Score Comparison */}
           <div className="relative z-10 w-full grid grid-cols-2 gap-gutter-sm pt-2 border-t border-light-outline-variant/40 dark:border-dark-outline-variant/40">
             <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low p-3 flex flex-col items-center gap-1">
-              <span className="font-label text-label-sm text-light-primary dark:text-dark-primary truncate max-w-full">
-                {room.hostName} {myRole === 'host' && !isHistoryPreview ? '(You)' : ''}
-              </span>
+              <div className="flex items-center justify-center gap-1.5 max-w-full">
+                <span className="font-label text-label-sm text-light-primary dark:text-dark-primary truncate">
+                  {room.hostName} {myRole === 'host' && !isHistoryPreview ? '(You)' : ''}
+                </span>
+                <span
+                  className={`shrink-0 px-1.5 py-0.5 rounded-full font-label text-[0.65rem] ${
+                    winnerRole === 'host'
+                      ? 'bg-light-primary/15 text-light-primary dark:text-dark-primary'
+                      : 'bg-light-error-container/75 text-light-on-error-container dark:bg-dark-error-container/75 dark:text-dark-on-error-container'
+                  }`}
+                >
+                  {winnerRole === 'host' ? 'Won' : 'Lost'}
+                </span>
+              </div>
               <span className="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">
                 {room.hostScore}
               </span>
@@ -347,9 +358,20 @@ export function VictoryRematchView({
               </span>
             </div>
             <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low p-3 flex flex-col items-center gap-1">
-              <span className="font-label text-label-sm text-light-secondary dark:text-dark-secondary truncate max-w-full">
-                {room.guestName} {myRole === 'guest' && !isHistoryPreview ? '(You)' : ''}
-              </span>
+              <div className="flex items-center justify-center gap-1.5 max-w-full">
+                <span className="font-label text-label-sm text-light-secondary dark:text-dark-secondary truncate">
+                  {room.guestName} {myRole === 'guest' && !isHistoryPreview ? '(You)' : ''}
+                </span>
+                <span
+                  className={`shrink-0 px-1.5 py-0.5 rounded-full font-label text-[0.65rem] ${
+                    winnerRole === 'guest'
+                      ? 'bg-light-primary/15 text-light-primary dark:text-dark-primary'
+                      : 'bg-light-error-container/75 text-light-on-error-container dark:bg-dark-error-container/75 dark:text-dark-on-error-container'
+                  }`}
+                >
+                  {winnerRole === 'guest' ? 'Won' : 'Lost'}
+                </span>
+              </div>
               <span className="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">
                 {room.guestScore}
               </span>

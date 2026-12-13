@@ -124,7 +124,8 @@ function BoardRoomApp() {
   const [darkMode, setDarkMode] = useState<boolean>(loadInitialDarkMode);
   const [audioPrefs, setAudioPrefs] = useState<AudioSettingsPrefs>(loadInitialAudioPrefs);
 
-  const recordedMatchKeyRef = useRef<string>('');
+  const recordedStatsKeyRef = useRef<string>('');
+  const recordedMatchDocKeyRef = useRef<string>('');
 
   // Startup Firestore connection validation
   useEffect(() => {
@@ -219,10 +220,15 @@ function BoardRoomApp() {
         const data = snap.data() as RoomDocument;
         setActiveRoom(data);
 
+        if (data.status === 'playing') {
+          recordedStatsKeyRef.current = '';
+          recordedMatchDocKeyRef.current = '';
+        }
+
         if (data.status === 'finished' && data.winnerRole) {
           const finishKey = `${data.roomCode}_${data.turnCount}`;
-          if (recordedMatchKeyRef.current !== finishKey) {
-            recordedMatchKeyRef.current = finishKey;
+          if (recordedStatsKeyRef.current !== finishKey) {
+            recordedStatsKeyRef.current = finishKey;
             const isHost = data.hostUid === user.uid;
             recordMyFinishedRoomStats({
               myUid: user.uid,
@@ -232,7 +238,10 @@ function BoardRoomApp() {
               myScore: isHost ? data.hostScore : data.guestScore,
             })
               .then(() => syncUserProfile(user))
-              .then((stats) => setMyStats(stats))
+              .then((stats) => {
+                setMyStats(stats);
+                return loadLobbyData(user.uid);
+              })
               .catch(() => {});
           }
         }
@@ -243,7 +252,7 @@ function BoardRoomApp() {
     );
 
     return unsub;
-  }, [authReady, user, activeRoomCode]);
+  }, [authReady, user, activeRoomCode, loadLobbyData]);
 
   // Live Cheers Subcollection Listener
   useEffect(() => {
@@ -400,22 +409,34 @@ function BoardRoomApp() {
   const handleCommitShot = useCallback(
     async (resolution: TurnResolution) => {
       if (!activeRoom || !user) return;
-      const nextTurnCount = activeRoom.turnCount + 1;
-      await submitShotResult(activeRoom.roomCode, resolution, nextTurnCount);
+      const nextTurnCount = Math.min(500, activeRoom.turnCount + 1);
+      const key = `${activeRoom.roomCode}_${nextTurnCount}`;
+      const isFinishing = resolution.status === 'finished';
 
-      if (resolution.status === 'finished') {
-        const key = `${activeRoom.roomCode}_${nextTurnCount}`;
-        if (recordedMatchKeyRef.current !== key) {
-          recordedMatchKeyRef.current = key;
-          await recordCompletedMatch({
-            room: activeRoom,
-            resolution,
-            myUid: user.uid,
-          });
-          const refreshedStats = await syncUserProfile(user);
-          setMyStats(refreshedStats);
-          await loadLobbyData(user.uid);
+      if (isFinishing) {
+        recordedStatsKeyRef.current = key;
+      }
+
+      try {
+        await submitShotResult(activeRoom.roomCode, resolution, nextTurnCount);
+      } catch (err) {
+        if (isFinishing) {
+          recordedStatsKeyRef.current = '';
         }
+        throw err;
+      }
+
+      if (isFinishing && recordedMatchDocKeyRef.current !== key) {
+        recordedMatchDocKeyRef.current = key;
+        await recordCompletedMatch({
+          room: activeRoom,
+          resolution,
+          myUid: user.uid,
+          finishType: 'normal',
+        });
+        const refreshedStats = await syncUserProfile(user);
+        setMyStats(refreshedStats);
+        await loadLobbyData(user.uid);
       }
     },
     [activeRoom, loadLobbyData, user]
@@ -501,7 +522,9 @@ function BoardRoomApp() {
     }
     const myRole: PlayerRole = activeRoom.hostUid === user.uid ? 'host' : 'guest';
     const nextTurnCount = Math.min(500, activeRoom.turnCount + 1);
-    recordedMatchKeyRef.current = `${activeRoom.roomCode}_${nextTurnCount}`;
+    const key = `${activeRoom.roomCode}_${nextTurnCount}`;
+    recordedStatsKeyRef.current = key;
+    recordedMatchDocKeyRef.current = key;
     try {
       await forfeitRoomMatch({
         room: activeRoom,

@@ -47,13 +47,14 @@ service cloud.firestore {
 
     function isValidPlayerPublic(data) {
       return data.keys().hasAll(['uid', 'displayName', 'friendCode', 'wins', 'matchesPlayed', 'queensCovered', 'totalPoints', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'friendCode', 'wins', 'matchesPlayed', 'queensCovered', 'totalPoints', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'friendCode', 'wins', 'losses', 'matchesPlayed', 'queensCovered', 'totalPoints', 'updatedAt'])
         && isValidId(data.uid)
         && data.uid == request.auth.uid
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
         && isValidFriendCode(data.friendCode)
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 32768))
         && data.wins is int && data.wins >= 0 && data.wins <= 100000
+        && (!('losses' in data) || (data.losses is int && data.losses >= 0 && data.losses <= 100000))
         && data.matchesPlayed is int && data.matchesPlayed >= 0 && data.matchesPlayed <= 100000
         && data.queensCovered is int && data.queensCovered >= 0 && data.queensCovered <= 100000
         && data.totalPoints is int && data.totalPoints >= 0 && data.totalPoints <= 10000000
@@ -174,8 +175,8 @@ service cloud.firestore {
           'roomCode', 'mode', 'opponentType',
           'hostUid', 'hostName', 'hostPhoto', 'guestUid', 'guestName', 'guestPhoto',
           'hostScore', 'guestScore', 'hostPocketed', 'guestPocketed',
-          'queenStatus', 'winnerRole', 'winnerName', 'winReason',
-          'recordedBy', 'createdAt'
+          'queenStatus', 'winnerRole', 'winnerName', 'loserRole', 'loserName', 'finishType',
+          'winReason', 'recordedBy', 'createdAt'
         ])
         && isValidRoomCode(data.roomCode)
         && data.mode in ['classic', 'disc-pool', 'freestyle']
@@ -193,6 +194,9 @@ service cloud.firestore {
         && data.queenStatus in ['on_board', 'pending_host', 'pending_guest', 'covered_host', 'covered_guest']
         && data.winnerRole in ['host', 'guest']
         && data.winnerName is string && data.winnerName.size() >= 1 && data.winnerName.size() <= 60
+        && (!('loserRole' in data) || data.loserRole in ['host', 'guest'])
+        && (!('loserName' in data) || (data.loserName is string && data.loserName.size() >= 1 && data.loserName.size() <= 60))
+        && (!('finishType' in data) || data.finishType in ['normal', 'forfeit'])
         && data.winReason is string && data.winReason.size() >= 1 && data.winReason.size() <= 140
         && isValidId(data.recordedBy)
         && data.recordedBy == request.auth.uid
@@ -314,7 +318,7 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && (!('friendCode' in existing()) || incoming().friendCode == existing().friendCode)
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'friendCode', 'wins', 'matchesPlayed', 'queensCovered', 'totalPoints', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'friendCode', 'wins', 'losses', 'matchesPlayed', 'queensCovered', 'totalPoints', 'updatedAt']);
       allow delete: if false;
 
       // Owner-scoped Friend Circle entries

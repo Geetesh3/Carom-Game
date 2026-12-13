@@ -5,9 +5,10 @@
 1. **PII Isolation**: `/users/{userId}` holds user email and private identity fields and may only be read, created, or updated by `request.auth.uid == userId` with verified email. `/players/{playerId}` contains only non-PII public leaderboard stats (`uid`, `displayName`, `photoURL`, `wins`, `matchesPlayed`, `queensCovered`, `totalPoints`, `updatedAt`).
 2. **Room Ownership & Membership**: Only authenticated, email-verified users can create `/rooms/{roomId}` with `hostUid == request.auth.uid`. Only room participants (`hostUid` or `guestUid`) may play shots, toggle table voice status, send cheers in `/rooms/{roomId}/cheers/{cheerId}`, or vote/trigger a rematch.
 3. **Terminal State Locking**: Once a room reaches `status == 'finished'`, scores (`hostScore`, `guestScore`), pocket counts, `queenStatus`, `winnerRole`, and `winReason` cannot be altered directly. Only `rematchHostReady` / `rematchGuestReady` votes or a full `isRematchResetAction` (which zeroes scores and sets `status = 'playing'`) are permitted.
-4. **Master Gate on Subcollections**: `/rooms/{roomId}/cheers/{cheerId}` requires `get(/databases/$(database)/documents/rooms/$(roomId))` to verify the sender is currently either `hostUid` or `guestUid` of that room.
-5. **Immutable Match Records**: `/matches/{matchId}` records can only be created by a participant (`hostUid` or `guestUid`), read by a participant (`hostUid` or `guestUid`), and never updated or deleted.
-6. **Temporal Integrity & Bounded Payloads**: All `createdAt` and `updatedAt` timestamps must equal `request.time`. All strings, IDs, scores, and `boardState` arrays (max 19 pieces) are strictly bounded.
+4. **Master Gate on Subcollections**: `/rooms/{roomId}/cheers/{cheerId}`, `/rooms/{roomId}/live/{liveId}`, and `/rooms/{roomId}/voice/{peerRole}` require `get(/databases/$(database)/documents/rooms/$(roomId))` to verify the actor is currently either `hostUid` or `guestUid` (and matching `peerRole` for voice signaling) of that room.
+5. **Invite Isolation & State Integrity**: `/invites/{inviteId}` can only be read by `fromUid` or `toUid`, created only by verified `fromUid` for an existing room/player, and transitioned from `'pending'` only by `toUid` (`accepted`/`declined`) or `fromUid` (`cancelled`).
+6. **Immutable Match Records**: `/matches/{matchId}` records can only be created by a participant (`hostUid` or `guestUid`), read by a participant (`hostUid` or `guestUid`), and never updated or deleted.
+7. **Temporal Integrity & Bounded Payloads**: All `createdAt` and `updatedAt` timestamps must equal `request.time`. All strings, IDs, scores, SDP payloads, ICE candidate lists, and `boardState` arrays (max 19 pieces) are strictly bounded.
 
 ## 2. Dirty Dozen Attack Payloads
 

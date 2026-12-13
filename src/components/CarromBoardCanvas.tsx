@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { doc, onSnapshot } from 'firebase/firestore';
 import {
   BASELINE_GUEST_Y,
   BASELINE_HOST_Y,
@@ -23,7 +24,10 @@ import {
   type SimBody,
   type TurnResolution,
 } from '../engine/carromPhysics';
+import type { WebRTCVoiceState } from '../hooks/useWebRTCVoice';
+import { db } from '../lib/firebase';
 import { soundFX } from '../lib/sound';
+import { publishLiveTurnState } from '../services/roomService';
 import {
   formatModeLabel,
   STITCH_AVATAR_URL,
@@ -35,18 +39,31 @@ import {
   type PlayerRole,
   type RoomCheer,
   type RoomDocument,
+  type RoomLiveTurn,
 } from '../types/carrom';
 import { PlayerAvatar } from './PlayerAvatar';
 
 interface CarromBoardCanvasProps {
   room: RoomDocument;
+  myUid: string;
   myRole: PlayerRole;
   cheers: RoomCheer[];
+  micActive: boolean;
+  speakerMuted: boolean;
+  voiceState: WebRTCVoiceState;
   onCommitShot: (resolution: TurnResolution) => Promise<void>;
-  onToggleVoice: () => Promise<void>;
+  onToggleMic: () => void;
+  onToggleSpeaker: () => void;
   onSendCheer: (cheerType: CheerType, message: string) => Promise<void>;
   onOpenRules: () => void;
   onForfeitMatch: () => Promise<void>;
+}
+
+function normalizeAngle(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
 }
 
 const BOARD_THEMES: Record<
@@ -92,10 +109,15 @@ const QUICK_EMOJIS = [
 
 export function CarromBoardCanvas({
   room,
+  myUid,
   myRole,
   cheers,
+  micActive,
+  speakerMuted,
+  voiceState,
   onCommitShot,
-  onToggleVoice,
+  onToggleMic,
+  onToggleSpeaker,
   onSendCheer,
   onOpenRules,
   onForfeitMatch,
@@ -104,11 +126,23 @@ export function CarromBoardCanvas({
   const simBodiesRef = useRef<SimBody[] | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const aiTimeoutRef = useRef<number | null>(null);
+  const aiAimTimeoutRef = useRef<number | null>(null);
   const lastSoundTimeRef = useRef(0);
   const committingRef = useRef(false);
+  const waitingServerTurnRef = useRef<number | null>(null);
+  const shotSeqRef = useRef(0);
+  const lastPlayedOppSeqRef = useRef(0);
+  const lastBroadcastAtRef = useRef(0);
+  const pendingLiveTimerRef = useRef<number | null>(null);
+  const latestDraftLiveRef = useRef<{
+    strikerX: number;
+    physAngleRad: number;
+    aimPowerPct: number;
+    isAiming: boolean;
+  } | null>(null);
 
-const CANCEL_PULL_DIST = 20;
-const MAX_PULL_DIST = 140;
+  const CANCEL_PULL_DIST = 20;
+  const MAX_PULL_DIST = 140;
 
   const [renderPieces, setRenderPieces] = useState<BoardPiece[]>(room.boardState);
   const [strikerPos, setStrikerPos] = useState<{ x: number; y: number }>(() => ({
@@ -125,6 +159,16 @@ const MAX_PULL_DIST = 140;
     powerPct: 0,
     dragging: false,
   });
+  const [oppAimView, setOppAimView] = useState<{
+    angleRad: number;
+    powerPct: number;
+    dragging: boolean;
+  }>({
+    angleRad: 0,
+    powerPct: 0,
+    dragging: false,
+  });
+  const [oppActionLabel, setOppActionLabel] = useState('');
   const [isAnimating, setIsAnimating] = useState(false);
   const [shotSeconds, setShotSeconds] = useState(15);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
@@ -146,7 +190,14 @@ const MAX_PULL_DIST = 140;
 
   // Sync board pieces and reset striker when room turn/state updates
   useEffect(() => {
-    if (!isAnimating) {
+    if (
+      waitingServerTurnRef.current !== null &&
+      room.turnCount !== waitingServerTurnRef.current
+    ) {
+      waitingServerTurnRef.current = null;
+    }
+
+    if (!isAnimating && waitingServerTurnRef.current === null) {
       setRenderPieces(room.boardState);
       const activeBaselineY =
         room.currentTurn === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
@@ -158,6 +209,8 @@ const MAX_PULL_DIST = 140;
       setStrikerPos({ x: validX, y: activeBaselineY });
       setSliderX(validX);
       setShotSeconds(15);
+      setOppAimView({ angleRad: 0, powerPct: 0, dragging: false });
+      setOppActionLabel('');
     }
   }, [room.boardState, room.currentTurn, room.turnCount, isAnimating]);
 
@@ -198,23 +251,91 @@ const MAX_PULL_DIST = 140;
     [flipForGuest]
   );
 
-  // Run 60fps physics loop for a shot
+  // Throttled live striker/aiming broadcaster for PvP opponent visibility
+  const queueLiveTurnBroadcast = useCallback(
+    (
+      draft: {
+        strikerX: number;
+        physAngleRad: number;
+        aimPowerPct: number;
+        isAiming: boolean;
+      },
+      immediate = false
+    ) => {
+      if (room.opponentType !== 'pvp' || !isMyTurn) return;
+      latestDraftLiveRef.current = draft;
+
+      const flush = () => {
+        const latest = latestDraftLiveRef.current;
+        if (!latest) return;
+        lastBroadcastAtRef.current = Date.now();
+        publishLiveTurnState(room.roomCode, {
+          actorUid: myUid,
+          actorRole: myRole,
+          turnCount: room.turnCount,
+          strikerX: latest.strikerX,
+          aimAngleRad: latest.physAngleRad,
+          aimPowerPct: latest.aimPowerPct,
+          isAiming: latest.isAiming,
+          shotSeq: shotSeqRef.current,
+          shotVx: 0,
+          shotVy: 0,
+          shotStrikerX: latest.strikerX,
+          shotStrikerY: myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y,
+          shotTurnCount: room.turnCount,
+        });
+      };
+
+      if (immediate) {
+        if (pendingLiveTimerRef.current !== null) {
+          clearTimeout(pendingLiveTimerRef.current);
+          pendingLiveTimerRef.current = null;
+        }
+        flush();
+        return;
+      }
+
+      const elapsed = Date.now() - lastBroadcastAtRef.current;
+      if (elapsed >= 110) {
+        if (pendingLiveTimerRef.current !== null) {
+          clearTimeout(pendingLiveTimerRef.current);
+          pendingLiveTimerRef.current = null;
+        }
+        flush();
+      } else if (pendingLiveTimerRef.current === null) {
+        pendingLiveTimerRef.current = window.setTimeout(() => {
+          pendingLiveTimerRef.current = null;
+          flush();
+        }, 110 - elapsed);
+      }
+    },
+    [isMyTurn, myRole, myUid, room.opponentType, room.roomCode, room.turnCount]
+  );
+
+  // Run 60fps physics loop for a shot (commitResult=false when replaying opponent shot live)
   const launchPhysicsShot = useCallback(
     (
       shooterRole: PlayerRole,
       sx: number,
       sy: number,
       vx: number,
-      vy: number
+      vy: number,
+      commitResult = true
     ) => {
-      if (isAnimating || committingRef.current) return;
+      if (isAnimating || (commitResult && committingRef.current)) return;
       const speed = Math.hypot(vx, vy);
       if (speed < 0.8) return;
 
       const bodies = createSimBodies(room.boardState, sx, sy, vx, vy);
       simBodiesRef.current = bodies;
+      setOppAimView({ angleRad: 0, powerPct: 0, dragging: false });
+      if (!commitResult) {
+        setOppActionLabel('Shot in play');
+      }
       setIsAnimating(true);
       soundFX.playStrike(Math.min(1, speed / 24));
+
+      const turnAtLaunch = room.turnCount;
 
       const step = () => {
         const currentBodies = simBodiesRef.current;
@@ -251,6 +372,20 @@ const MAX_PULL_DIST = 140;
           animFrameRef.current = requestAnimationFrame(step);
         } else {
           animFrameRef.current = null;
+          simBodiesRef.current = null;
+
+          if (!commitResult) {
+            // Keep simulated end positions on screen briefly until authoritative room turn commits
+            waitingServerTurnRef.current = turnAtLaunch;
+            setIsAnimating(false);
+            window.setTimeout(() => {
+              if (waitingServerTurnRef.current === turnAtLaunch) {
+                waitingServerTurnRef.current = null;
+              }
+            }, 2200);
+            return;
+          }
+
           const resolution = evaluateTurnOutcome({
             shooter: shooterRole,
             hostName: room.hostName,
@@ -267,7 +402,6 @@ const MAX_PULL_DIST = 140;
             soundFX.playVictory();
           }
 
-          simBodiesRef.current = null;
           setIsAnimating(false);
           committingRef.current = true;
           onCommitShot(resolution).finally(() => {
@@ -291,15 +425,86 @@ const MAX_PULL_DIST = 140;
     };
   }, []);
 
-  // Clean up animation frame on unmount
+  // Clean up animation frame & timers on unmount
   useEffect(() => {
     return () => {
       if (animFrameRef.current !== null) cancelAnimationFrame(animFrameRef.current);
       if (aiTimeoutRef.current !== null) clearTimeout(aiTimeoutRef.current);
+      if (aiAimTimeoutRef.current !== null) clearTimeout(aiAimTimeoutRef.current);
+      if (pendingLiveTimerRef.current !== null) clearTimeout(pendingLiveTimerRef.current);
     };
   }, []);
 
-  // Trigger Tara AI shot when it's guest's turn in bot mode
+  // Real-time PvP listener for opponent's striker sliding, aiming arrow, and shot trigger
+  useEffect(() => {
+    if (room.opponentType !== 'pvp' || room.status !== 'playing') return;
+    const oppRole: PlayerRole = myRole === 'host' ? 'guest' : 'host';
+
+    const unsub = onSnapshot(
+      doc(db, 'rooms', room.roomCode, 'live', 'turn'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const live = snap.data() as RoomLiveTurn;
+        shotSeqRef.current = Math.max(shotSeqRef.current, live.shotSeq || 0);
+
+        // Only mirror when it is opponent's turn
+        if (room.currentTurn !== oppRole || live.actorRole !== oppRole) return;
+
+        // Check for live shot launch trigger
+        if (
+          live.shotSeq > lastPlayedOppSeqRef.current &&
+          live.shotTurnCount === room.turnCount &&
+          !isAnimating &&
+          Math.hypot(live.shotVx, live.shotVy) >= 0.8
+        ) {
+          lastPlayedOppSeqRef.current = live.shotSeq;
+          setStrikerPos({ x: live.shotStrikerX, y: live.shotStrikerY });
+          launchPhysicsShot(
+            oppRole,
+            live.shotStrikerX,
+            live.shotStrikerY,
+            live.shotVx,
+            live.shotVy,
+            false
+          );
+          return;
+        }
+
+        if (live.turnCount === room.turnCount && !isAnimating && waitingServerTurnRef.current === null) {
+          const oppBaselineY = oppRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
+          setStrikerPos({ x: live.strikerX, y: oppBaselineY });
+          const viewAngle = flipForGuest
+            ? normalizeAngle(live.aimAngleRad - Math.PI)
+            : live.aimAngleRad;
+          setOppAimView({
+            angleRad: viewAngle,
+            powerPct: live.aimPowerPct,
+            dragging: live.isAiming,
+          });
+          if (live.isAiming && live.aimPowerPct >= 8) {
+            setOppActionLabel(`Aiming · ${live.aimPowerPct}%`);
+          } else {
+            setOppActionLabel('Positioning striker');
+          }
+        }
+      },
+      () => {}
+    );
+
+    return unsub;
+  }, [
+    flipForGuest,
+    isAnimating,
+    launchPhysicsShot,
+    myRole,
+    room.currentTurn,
+    room.opponentType,
+    room.roomCode,
+    room.status,
+    room.turnCount,
+  ]);
+
+  // Trigger Tara AI shot with live pre-aiming preview when it's guest's turn in bot mode
   useEffect(() => {
     if (
       room.status === 'playing' &&
@@ -311,14 +516,28 @@ const MAX_PULL_DIST = 140;
       aiTimeoutRef.current = window.setTimeout(() => {
         const shot = computeAiShot(room.boardState, room.queenStatus, room.mode);
         setStrikerPos({ x: shot.strikerX, y: shot.strikerY });
-        launchPhysicsShot('guest', shot.strikerX, shot.strikerY, shot.vx, shot.vy);
-      }, 1150);
+        const speed = Math.hypot(shot.vx, shot.vy);
+        const powerPct = Math.min(100, Math.max(22, Math.round((speed / 25) * 100)));
+        const physAngle = Math.atan2(shot.vx, -shot.vy);
+        const viewAngle = flipForGuest
+          ? normalizeAngle(physAngle - Math.PI)
+          : physAngle;
+        setOppAimView({ angleRad: viewAngle, powerPct, dragging: true });
+        setOppActionLabel(`Aiming · ${powerPct}%`);
+
+        aiAimTimeoutRef.current = window.setTimeout(() => {
+          setOppAimView({ angleRad: 0, powerPct: 0, dragging: false });
+          launchPhysicsShot('guest', shot.strikerX, shot.strikerY, shot.vx, shot.vy, true);
+        }, 520);
+      }, 750);
 
       return () => {
         if (aiTimeoutRef.current !== null) clearTimeout(aiTimeoutRef.current);
+        if (aiAimTimeoutRef.current !== null) clearTimeout(aiAimTimeoutRef.current);
       };
     }
   }, [
+    flipForGuest,
     room.status,
     room.opponentType,
     room.currentTurn,
@@ -404,6 +623,12 @@ const MAX_PULL_DIST = 140;
     const validPhysX = findNearestValidStrikerX(physX, baselineY, room.boardState);
     setStrikerPos({ x: validPhysX, y: baselineY });
     setSliderX(flipForGuest ? BOARD_SIZE - validPhysX : validPhysX);
+    queueLiveTurnBroadcast({
+      strikerX: validPhysX,
+      physAngleRad: 0,
+      aimPowerPct: 0,
+      isAiming: false,
+    });
   };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -430,6 +655,12 @@ const MAX_PULL_DIST = 140;
     if (pullDist < CANCEL_PULL_DIST) {
       // Pressure released back onto the striker -> cancel aim without moving/shooting
       setAimState((prev) => ({ ...prev, powerPct: 0, dragging: true }));
+      queueLiveTurnBroadcast({
+        strikerX: strikerPos.x,
+        physAngleRad: 0,
+        aimPowerPct: 0,
+        isAiming: false,
+      });
     } else {
       const angleRad = Math.atan2(dx, -dy);
       const pullFrac = Math.min(
@@ -438,6 +669,15 @@ const MAX_PULL_DIST = 140;
       );
       const powerPct = Math.max(8, Math.round(pullFrac * 100));
       setAimState({ angleRad, powerPct, dragging: true });
+      const physAngleRad = flipForGuest
+        ? normalizeAngle(angleRad + Math.PI)
+        : angleRad;
+      queueLiveTurnBroadcast({
+        strikerX: strikerPos.x,
+        physAngleRad,
+        aimPowerPct: powerPct,
+        isAiming: true,
+      });
     }
   };
 
@@ -449,13 +689,30 @@ const MAX_PULL_DIST = 140;
 
     // If pull pressure was released back into the cancel ring, do not move or shoot;
     // the player can pull back again and release to shoot.
-    if (armedPower < 8 || !isMyTurn || isAnimating) return;
+    if (armedPower < 8 || !isMyTurn || isAnimating) {
+      queueLiveTurnBroadcast(
+        {
+          strikerX: strikerPos.x,
+          physAngleRad: 0,
+          aimPowerPct: 0,
+          isAiming: false,
+        },
+        true
+      );
+      return;
+    }
 
     const powerFrac = Math.min(1, Math.max(0.08, armedPower / 100));
     const baselineY = myRole === 'host' ? BASELINE_HOST_Y : BASELINE_GUEST_Y;
-    if (!isStrikerPositionValid(strikerPos.x, baselineY, room.boardState)) {
-      const safeX = findNearestValidStrikerX(strikerPos.x, baselineY, room.boardState);
-      setStrikerPos({ x: safeX, y: baselineY });
+    const finalStrikerX = isStrikerPositionValid(
+      strikerPos.x,
+      baselineY,
+      room.boardState
+    )
+      ? strikerPos.x
+      : findNearestValidStrikerX(strikerPos.x, baselineY, room.boardState);
+    if (finalStrikerX !== strikerPos.x) {
+      setStrikerPos({ x: finalStrikerX, y: baselineY });
     }
 
     const speed = 3.2 + Math.pow(powerFrac, 1.25) * 23.5;
@@ -464,11 +721,44 @@ const MAX_PULL_DIST = 140;
 
     const physVx = flipForGuest ? -viewVx : viewVx;
     const physVy = flipForGuest ? -viewVy : viewVy;
-    launchPhysicsShot(myRole, strikerPos.x, strikerPos.y, physVx, physVy);
+    const physAngleRad = flipForGuest
+      ? normalizeAngle(shotAngle + Math.PI)
+      : shotAngle;
+
+    if (room.opponentType === 'pvp') {
+      const nextSeq = shotSeqRef.current + 1;
+      shotSeqRef.current = nextSeq;
+      publishLiveTurnState(room.roomCode, {
+        actorUid: myUid,
+        actorRole: myRole,
+        turnCount: room.turnCount,
+        strikerX: finalStrikerX,
+        aimAngleRad: physAngleRad,
+        aimPowerPct: 0,
+        isAiming: false,
+        shotSeq: nextSeq,
+        shotVx: physVx,
+        shotVy: physVy,
+        shotStrikerX: finalStrikerX,
+        shotStrikerY: baselineY,
+        shotTurnCount: room.turnCount,
+      });
+    }
+
+    launchPhysicsShot(myRole, finalStrikerX, baselineY, physVx, physVy, true);
   };
 
   const handlePointerCancel = () => {
     setAimState({ angleRad: 0, powerPct: 0, dragging: false });
+    queueLiveTurnBroadcast(
+      {
+        strikerX: strikerPos.x,
+        physAngleRad: 0,
+        aimPowerPct: 0,
+        isAiming: false,
+      },
+      true
+    );
   };
 
   const handleEmojiClick = async (emoji: string, label: string) => {
@@ -506,12 +796,23 @@ const MAX_PULL_DIST = 140;
       : `${oppRole === 'host' ? 'White' : 'Black'} pieces · ${oppLeft} left`;
 
   const strikerView = toView(strikerPos.x, strikerPos.y);
-  const powerRingRadius = 44 + (aimState.powerPct / 100) * 70;
-  const tailLen = 24 + (aimState.powerPct / 100) * 58;
-  const trajLen = 130 + (aimState.powerPct / 100) * 190;
-  const arrowDeg = (aimState.angleRad * 180) / Math.PI;
-  const arrowScale = 0.72 + (aimState.powerPct / 100) * 0.55;
+  const shownAim =
+    isMyTurn && !isAnimating && aimState.dragging
+      ? aimState
+      : !isMyTurn && !isAnimating && oppAimView.dragging
+      ? oppAimView
+      : { angleRad: 0, powerPct: 0, dragging: false };
+
+  const powerRingRadius = 44 + (shownAim.powerPct / 100) * 70;
+  const tailLen = 24 + (shownAim.powerPct / 100) * 58;
+  const trajLen = 130 + (shownAim.powerPct / 100) * 190;
+  const arrowDeg = (shownAim.angleRad * 180) / Math.PI;
+  const arrowScale = 0.72 + (shownAim.powerPct / 100) * 0.55;
   const secText = `0:${String(shotSeconds).padStart(2, '0')}`;
+  const oppVoiceOn =
+    room.opponentType === 'bot' ? room.voiceLive : voiceState.remoteMicActive;
+  const oppVoiceSpeaking =
+    room.opponentType === 'pvp' && voiceState.isRemoteSpeaking;
 
   return (
     <div className="h-[100dvh] max-h-[100dvh] overflow-hidden overscroll-none touch-none stitch-shell bg-light-surface dark:bg-dark-surface px-[clamp(0.45rem,1.8vw,0.85rem)] py-[clamp(0.35rem,1svh,0.75rem)] flex flex-col justify-between gap-[clamp(0.25rem,0.75svh,0.5rem)]">
@@ -551,17 +852,22 @@ const MAX_PULL_DIST = 140;
 
           <button
             type="button"
-            onClick={onToggleVoice}
-            aria-label="Toggle opponent audio"
-            className="inline-flex items-center justify-center w-[clamp(1.85rem,1.65rem+0.6vw,2.35rem)] h-[clamp(1.85rem,1.65rem+0.6vw,2.35rem)] rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high shrink-0"
+            onClick={onToggleSpeaker}
+            aria-label={speakerMuted ? 'Unmute opponent audio' : 'Mute opponent audio'}
+            title={speakerMuted ? 'Opponent audio muted' : 'Opponent audio on'}
+            className={`inline-flex items-center justify-center w-[clamp(1.85rem,1.65rem+0.6vw,2.35rem)] h-[clamp(1.85rem,1.65rem+0.6vw,2.35rem)] rounded-full transition-colors shrink-0 ${
+              speakerMuted
+                ? 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container'
+                : 'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high'
+            }`}
           >
             <span className="material-symbols-outlined text-[clamp(0.95rem,0.85rem+0.35vw,1.15rem)]" aria-hidden="true">
-              {room.voiceLive ? 'volume_up' : 'volume_off'}
+              {speakerMuted ? 'volume_off' : 'volume_up'}
             </span>
           </button>
         </div>
 
-        {/* Opponent Card with Floating Corner Voice Pill */}
+        {/* Opponent Card with Real-Time Voice & Live Gameplay Pill */}
         <div
           className={`rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container px-[clamp(0.6rem,2vw,0.9rem)] py-[clamp(0.38rem,0.9svh,0.58rem)] shadow-sm flex items-center justify-between gap-[clamp(0.4rem,1.4vw,0.65rem)] transition-all duration-state-change ease-state-change ${
             activeShooter === oppRole ? 'ring-2 ring-light-secondary dark:ring-dark-secondary' : ''
@@ -576,12 +882,18 @@ const MAX_PULL_DIST = 140;
                 fallbackToStitch
                 className="ring-2 ring-light-secondary dark:ring-dark-secondary"
               />
-              <span className="absolute -bottom-0.5 -right-0.5 w-[clamp(0.85rem,0.78rem+0.25vw,1.05rem)] h-[clamp(0.85rem,0.78rem+0.25vw,1.05rem)] rounded-full bg-light-primary text-light-on-primary flex items-center justify-center">
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 w-[clamp(0.85rem,0.78rem+0.25vw,1.05rem)] h-[clamp(0.85rem,0.78rem+0.25vw,1.05rem)] rounded-full flex items-center justify-center ${
+                  oppVoiceOn
+                    ? 'bg-light-primary text-light-on-primary'
+                    : 'bg-light-surface-container-highest text-light-on-surface-variant'
+                }`}
+              >
                 <span
                   className="material-symbols-outlined !text-[clamp(0.58rem,0.52rem+0.2vw,0.72rem)] leading-none"
                   aria-hidden="true"
                 >
-                  {room.voiceLive ? 'mic' : 'mic_off'}
+                  {oppVoiceOn ? 'mic' : 'mic_off'}
                 </span>
               </span>
             </div>
@@ -590,8 +902,8 @@ const MAX_PULL_DIST = 140;
                 <span className="font-title text-[clamp(0.84rem,0.78rem+0.25vw,0.98rem)] text-light-on-surface dark:text-dark-on-surface truncate">
                   {oppName}
                 </span>
-                {room.voiceLive && (
-                  <span className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-[clamp(0.64rem,0.6rem+0.16vw,0.75rem)] leading-none">
+                {oppVoiceSpeaking ? (
+                  <span className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-[clamp(0.64rem,0.6rem+0.16vw,0.75rem)] leading-none animate-pulse">
                     <span
                       className="material-symbols-outlined !text-[clamp(0.72rem,0.68rem+0.16vw,0.85rem)] leading-none"
                       aria-hidden="true"
@@ -600,10 +912,24 @@ const MAX_PULL_DIST = 140;
                     </span>
                     <span>Speaking</span>
                   </span>
-                )}
+                ) : voiceState.status === 'connecting' && room.opponentType === 'pvp' ? (
+                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant font-label text-[clamp(0.62rem,0.58rem+0.15vw,0.72rem)] leading-none">
+                    Voice syncing...
+                  </span>
+                ) : oppVoiceOn ? (
+                  <span className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary font-label text-[clamp(0.64rem,0.6rem+0.16vw,0.75rem)] leading-none">
+                    <span
+                      className="material-symbols-outlined !text-[clamp(0.72rem,0.68rem+0.16vw,0.85rem)] leading-none"
+                      aria-hidden="true"
+                    >
+                      graphic_eq
+                    </span>
+                    <span>{room.opponentType === 'pvp' ? 'Voice Live' : 'Voice Ready'}</span>
+                  </span>
+                ) : null}
                 {activeShooter === oppRole && (
                   <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-secondary/15 text-light-secondary dark:text-dark-secondary font-mono text-[clamp(0.64rem,0.6rem+0.16vw,0.75rem)] leading-none tabular-nums">
-                    {secText}
+                    {oppActionLabel ? `${oppActionLabel} · ${secText}` : secText}
                   </span>
                 )}
               </div>
@@ -939,7 +1265,7 @@ const MAX_PULL_DIST = 140;
                   })}
               </g>
 
-              {/* Touch Force & Target Direction Overlay */}
+              {/* Touch Force & Target Direction Overlay (Shown for Active Player OR Live Spectated Opponent) */}
               {isMyTurn && !isAnimating && aimState.dragging && aimState.powerPct === 0 && (
                 <circle
                   cx={strikerView.x}
@@ -953,8 +1279,8 @@ const MAX_PULL_DIST = 140;
                 />
               )}
 
-              {isMyTurn && !isAnimating && aimState.dragging && aimState.powerPct >= 8 && (
-                <g>
+              {shownAim.dragging && shownAim.powerPct >= 8 && (
+                <g opacity={isMyTurn ? 1 : 0.88}>
                   <circle
                     cx={strikerView.x}
                     cy={strikerView.y}
@@ -968,8 +1294,8 @@ const MAX_PULL_DIST = 140;
                   <line
                     x1={strikerView.x}
                     y1={strikerView.y}
-                    x2={strikerView.x - Math.sin(aimState.angleRad) * tailLen}
-                    y2={strikerView.y + Math.cos(aimState.angleRad) * tailLen}
+                    x2={strikerView.x - Math.sin(shownAim.angleRad) * tailLen}
+                    y2={strikerView.y + Math.cos(shownAim.angleRad) * tailLen}
                     stroke="#181D1A"
                     strokeWidth="3.5"
                     strokeLinecap="round"
@@ -979,8 +1305,8 @@ const MAX_PULL_DIST = 140;
                   <line
                     x1={strikerView.x}
                     y1={strikerView.y}
-                    x2={strikerView.x + Math.sin(aimState.angleRad) * trajLen}
-                    y2={strikerView.y - Math.cos(aimState.angleRad) * trajLen}
+                    x2={strikerView.x + Math.sin(shownAim.angleRad) * trajLen}
+                    y2={strikerView.y - Math.cos(shownAim.angleRad) * trajLen}
                     stroke="#FFFFFF"
                     strokeWidth="3.5"
                     strokeLinecap="round"
@@ -1037,13 +1363,13 @@ const MAX_PULL_DIST = 140;
         {/* Striker Position Rail + Power Readout */}
         <div className="w-full rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low px-[clamp(0.55rem,2vw,0.85rem)] py-[clamp(0.25rem,0.65svh,0.45rem)] flex items-center gap-gutter-sm">
           <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            Slide
+            {isMyTurn ? 'Slide' : `${oppName}`}
           </span>
           <input
             type="range"
             min={BASELINE_X_MIN}
             max={BASELINE_X_MAX}
-            value={sliderX}
+            value={isMyTurn ? sliderX : flipForGuest ? BOARD_SIZE - strikerPos.x : strikerPos.x}
             disabled={!isMyTurn || isAnimating}
             onChange={(e) => handleSliderChange(Number(e.target.value))}
             aria-label="Position striker along baseline"
@@ -1052,7 +1378,7 @@ const MAX_PULL_DIST = 140;
           <span className="font-mono text-label-md text-light-primary dark:text-dark-primary tabular-nums w-12 text-right shrink-0">
             {aimState.dragging && aimState.powerPct === 0
               ? 'Cancel'
-              : `${Math.round(aimState.powerPct)}%`}
+              : `${Math.round(shownAim.powerPct)}%`}
           </span>
         </div>
       </main>
@@ -1143,21 +1469,51 @@ const MAX_PULL_DIST = 140;
 
           <button
             type="button"
-            onClick={onToggleVoice}
-            aria-label={room.voiceLive ? 'Mute microphone' : 'Unmute microphone'}
+            onClick={() => {
+              if (voiceState.status === 'mic-denied' && micActive) {
+                voiceState.retryMic();
+              } else {
+                onToggleMic();
+              }
+            }}
+            aria-label={
+              voiceState.status === 'mic-denied'
+                ? 'Enable microphone'
+                : micActive
+                ? 'Mute microphone'
+                : 'Unmute microphone'
+            }
             className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-[clamp(0.25rem,0.65svh,0.42rem)] rounded-full font-label text-[clamp(0.7rem,0.66rem+0.18vw,0.82rem)] shadow-sm active:scale-95 transition-transform duration-state-change ease-state-change ${
-              room.voiceLive
+              voiceState.status === 'mic-denied'
+                ? 'bg-warning text-white'
+                : micActive
                 ? 'bg-light-primary text-light-on-primary hover:bg-light-primary-container'
                 : 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container'
             }`}
           >
             <span
-              className="material-symbols-outlined !text-[clamp(0.85rem,0.78rem+0.22vw,1.05rem)] leading-none"
+              className={`material-symbols-outlined !text-[clamp(0.85rem,0.78rem+0.22vw,1.05rem)] leading-none ${
+                voiceState.isLocalSpeaking ? 'animate-pulse' : ''
+              }`}
               aria-hidden="true"
             >
-              {room.voiceLive ? 'mic' : 'mic_off'}
+              {voiceState.status === 'mic-denied'
+                ? 'mic_off'
+                : micActive
+                ? voiceState.isLocalSpeaking
+                  ? 'graphic_eq'
+                  : 'mic'
+                : 'mic_off'}
             </span>
-            <span>{room.voiceLive ? 'Mic On' : 'Muted'}</span>
+            <span>
+              {voiceState.status === 'mic-denied'
+                ? 'Enable Mic'
+                : micActive
+                ? voiceState.isLocalSpeaking
+                  ? 'Speaking'
+                  : 'Mic On'
+                : 'Muted'}
+            </span>
           </button>
         </div>
       </footer>

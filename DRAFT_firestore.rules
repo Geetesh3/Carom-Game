@@ -13,6 +13,9 @@ service cloud.firestore {
     function isValidRoomCode(code) {
       return code is string && code.size() >= 4 && code.size() <= 16 && code.matches('^[A-Z0-9\\-]+$');
     }
+    function isValidFriendCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 12 && code.matches('^BR-[A-Z0-9]{4,8}$');
+    }
     function incoming() {
       return request.resource.data;
     }
@@ -37,23 +40,35 @@ service cloud.firestore {
         && data.uid == request.auth.uid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
-        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 32768))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidPlayerPublic(data) {
-      return data.keys().hasAll(['uid', 'displayName', 'wins', 'matchesPlayed', 'queensCovered', 'totalPoints', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'wins', 'matchesPlayed', 'queensCovered', 'totalPoints', 'updatedAt'])
+      return data.keys().hasAll(['uid', 'displayName', 'friendCode', 'wins', 'matchesPlayed', 'queensCovered', 'totalPoints', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'friendCode', 'wins', 'losses', 'matchesPlayed', 'queensCovered', 'totalPoints', 'updatedAt'])
         && isValidId(data.uid)
         && data.uid == request.auth.uid
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
-        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && isValidFriendCode(data.friendCode)
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 32768))
         && data.wins is int && data.wins >= 0 && data.wins <= 100000
+        && (!('losses' in data) || (data.losses is int && data.losses >= 0 && data.losses <= 100000))
         && data.matchesPlayed is int && data.matchesPlayed >= 0 && data.matchesPlayed <= 100000
         && data.queensCovered is int && data.queensCovered >= 0 && data.queensCovered <= 100000
         && data.totalPoints is int && data.totalPoints >= 0 && data.totalPoints <= 10000000
         && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendEntry(data) {
+      return data.keys().hasAll(['uid', 'friendCode', 'displayName', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'friendCode', 'displayName', 'photoURL', 'createdAt'])
+        && isValidId(data.uid)
+        && isValidFriendCode(data.friendCode)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 32768))
+        && data.createdAt is timestamp;
     }
 
     function isValidBoardPiece(piece) {
@@ -69,7 +84,8 @@ service cloud.firestore {
 
     function isValidRoom(data) {
       return data.keys().hasAll([
-          'roomCode', 'mode', 'opponentType', 'status',
+          'roomCode', 'mode', 'boardStyle', 'discStyle', 'isPrivate', 'styleFinalized',
+          'opponentType', 'status',
           'hostUid', 'hostName', 'guestUid', 'guestName',
           'currentTurn', 'hostScore', 'guestScore', 'hostPocketed', 'guestPocketed',
           'queenStatus', 'winnerRole', 'winReason', 'lastShotSummary',
@@ -77,7 +93,8 @@ service cloud.firestore {
           'boardState', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'roomCode', 'mode', 'opponentType', 'status',
+          'roomCode', 'mode', 'boardStyle', 'discStyle', 'isPrivate', 'styleFinalized',
+          'opponentType', 'status',
           'hostUid', 'hostName', 'hostPhoto', 'guestUid', 'guestName', 'guestPhoto',
           'currentTurn', 'hostScore', 'guestScore', 'hostPocketed', 'guestPocketed',
           'queenStatus', 'winnerRole', 'winReason', 'lastShotSummary',
@@ -85,18 +102,22 @@ service cloud.firestore {
           'boardState', 'createdAt', 'updatedAt'
         ])
         && isValidRoomCode(data.roomCode)
-        && data.mode in ['classic', 'fast']
+        && data.mode in ['classic', 'disc-pool', 'freestyle']
+        && data.boardStyle in ['classic', 'emerald', 'royal']
+        && data.discStyle in ['wood', 'pearl', 'tourney']
+        && data.isPrivate is bool
+        && data.styleFinalized is bool
         && data.opponentType in ['pvp', 'bot']
-        && data.status in ['waiting', 'playing', 'finished']
+        && data.status in ['setup', 'waiting', 'playing', 'finished']
         && isValidId(data.hostUid)
         && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60
-        && (!('hostPhoto' in data) || (data.hostPhoto is string && data.hostPhoto.size() <= 512))
+        && (!('hostPhoto' in data) || (data.hostPhoto is string && data.hostPhoto.size() <= 32768))
         && data.guestUid is string && data.guestUid.size() <= 128
         && data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 60
-        && (!('guestPhoto' in data) || (data.guestPhoto is string && data.guestPhoto.size() <= 512))
+        && (!('guestPhoto' in data) || (data.guestPhoto is string && data.guestPhoto.size() <= 32768))
         && data.currentTurn in ['host', 'guest']
-        && data.hostScore is int && data.hostScore >= 0 && data.hostScore <= 100
-        && data.guestScore is int && data.guestScore >= 0 && data.guestScore <= 100
+        && data.hostScore is int && data.hostScore >= 0 && data.hostScore <= 500
+        && data.guestScore is int && data.guestScore >= 0 && data.guestScore <= 500
         && data.hostPocketed is int && data.hostPocketed >= 0 && data.hostPocketed <= 9
         && data.guestPocketed is int && data.guestPocketed >= 0 && data.guestPocketed <= 9
         && data.queenStatus in ['on_board', 'pending_host', 'pending_guest', 'covered_host', 'covered_guest']
@@ -113,6 +134,23 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidInitialRoom(data) {
+      return data.hostScore == 0
+        && data.guestScore == 0
+        && data.hostPocketed == 0
+        && data.guestPocketed == 0
+        && data.queenStatus == 'on_board'
+        && data.winnerRole == ''
+        && data.winReason == ''
+        && data.turnCount == 0
+        && data.rematchHostReady == false
+        && data.rematchGuestReady == false
+        && (
+          (data.opponentType == 'pvp' && data.status in ['setup', 'waiting'] && data.guestUid == '')
+          || (data.opponentType == 'bot' && data.status in ['setup', 'playing'] && data.guestUid == 'BOT_TARA')
+        );
+    }
+
     function isValidRoomCheer(data) {
       return data.keys().hasAll(['senderUid', 'senderName', 'targetName', 'cheerType', 'message', 'createdAt'])
         && data.keys().hasOnly(['senderUid', 'senderName', 'targetName', 'cheerType', 'message', 'createdAt'])
@@ -120,9 +158,84 @@ service cloud.firestore {
         && data.senderUid == request.auth.uid
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
         && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 60
-        && data.cheerType in ['gg', 'queen', 'glitter', 'rematch']
+        && data.cheerType in ['gg', 'queen', 'glitter', 'rematch', 'emoji']
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 80
         && data.createdAt is timestamp;
+    }
+
+    function isValidRoomLiveTurn(data) {
+      return data.keys().hasAll([
+          'actorUid', 'actorRole', 'turnCount', 'strikerX', 'aimAngleRad',
+          'aimPowerPct', 'isAiming', 'shotSeq', 'shotVx', 'shotVy',
+          'shotStrikerX', 'shotStrikerY', 'shotTurnCount', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'actorUid', 'actorRole', 'turnCount', 'strikerX', 'aimAngleRad',
+          'aimPowerPct', 'isAiming', 'shotSeq', 'shotVx', 'shotVy',
+          'shotStrikerX', 'shotStrikerY', 'shotTurnCount', 'updatedAt'
+        ])
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.actorRole in ['host', 'guest']
+        && data.turnCount is int && data.turnCount >= 0 && data.turnCount <= 500
+        && data.strikerX is number && data.strikerX >= 100 && data.strikerX <= 500
+        && data.aimAngleRad is number && data.aimAngleRad >= -7 && data.aimAngleRad <= 7
+        && data.aimPowerPct is int && data.aimPowerPct >= 0 && data.aimPowerPct <= 100
+        && data.isAiming is bool
+        && data.shotSeq is int && data.shotSeq >= 0 && data.shotSeq <= 100000
+        && data.shotVx is number && data.shotVx >= -40 && data.shotVx <= 40
+        && data.shotVy is number && data.shotVy >= -40 && data.shotVy <= 40
+        && data.shotStrikerX is number && data.shotStrikerX >= 100 && data.shotStrikerX <= 500
+        && data.shotStrikerY is number && data.shotStrikerY >= 80 && data.shotStrikerY <= 520
+        && data.shotTurnCount is int && data.shotTurnCount >= 0 && data.shotTurnCount <= 500
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomVoiceSignal(data) {
+      return data.keys().hasAll([
+          'uid', 'role', 'sessionId', 'sdpType', 'sdp',
+          'candidates', 'micActive', 'speaking', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'role', 'sessionId', 'sdpType', 'sdp',
+          'candidates', 'micActive', 'speaking', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.role in ['host', 'guest']
+        && data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 64
+        && data.sdpType in ['', 'offer', 'answer']
+        && data.sdp is string && data.sdp.size() <= 24576
+        && data.candidates is list && data.candidates.size() <= 35
+        && (data.candidates.size() == 0 || (data.candidates[0] is string && data.candidates[0].size() <= 512))
+        && data.micActive is bool
+        && data.speaking is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGameInvite(data) {
+      return data.keys().hasAll([
+          'inviteId', 'kind', 'roomCode', 'mode',
+          'fromUid', 'fromName', 'toUid', 'toName',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'inviteId', 'kind', 'roomCode', 'mode',
+          'fromUid', 'fromName', 'fromPhoto', 'toUid', 'toName',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.inviteId)
+        && data.kind in ['match', 'friend']
+        && data.roomCode is string && data.roomCode.size() <= 16
+        && data.mode in ['classic', 'disc-pool', 'freestyle']
+        && isValidId(data.fromUid)
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 60
+        && (!('fromPhoto' in data) || (data.fromPhoto is string && data.fromPhoto.size() <= 32768))
+        && isValidId(data.toUid)
+        && data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 60
+        && data.status in ['pending', 'accepted', 'declined', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidMatchRecord(data) {
@@ -137,78 +250,68 @@ service cloud.firestore {
           'roomCode', 'mode', 'opponentType',
           'hostUid', 'hostName', 'hostPhoto', 'guestUid', 'guestName', 'guestPhoto',
           'hostScore', 'guestScore', 'hostPocketed', 'guestPocketed',
-          'queenStatus', 'winnerRole', 'winnerName', 'winReason',
-          'recordedBy', 'createdAt'
+          'queenStatus', 'winnerRole', 'winnerName', 'loserRole', 'loserName', 'finishType',
+          'winReason', 'recordedBy', 'createdAt'
         ])
         && isValidRoomCode(data.roomCode)
-        && data.mode in ['classic', 'fast']
+        && data.mode in ['classic', 'disc-pool', 'freestyle']
         && data.opponentType in ['pvp', 'bot']
         && isValidId(data.hostUid)
         && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60
-        && (!('hostPhoto' in data) || (data.hostPhoto is string && data.hostPhoto.size() <= 512))
+        && (!('hostPhoto' in data) || (data.hostPhoto is string && data.hostPhoto.size() <= 32768))
         && data.guestUid is string && data.guestUid.size() <= 128
         && data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 60
-        && (!('guestPhoto' in data) || (data.guestPhoto is string && data.guestPhoto.size() <= 512))
-        && data.hostScore is int && data.hostScore >= 0 && data.hostScore <= 100
-        && data.guestScore is int && data.guestScore >= 0 && data.guestScore <= 100
+        && (!('guestPhoto' in data) || (data.guestPhoto is string && data.guestPhoto.size() <= 32768))
+        && data.hostScore is int && data.hostScore >= 0 && data.hostScore <= 500
+        && data.guestScore is int && data.guestScore >= 0 && data.guestScore <= 500
         && data.hostPocketed is int && data.hostPocketed >= 0 && data.hostPocketed <= 9
         && data.guestPocketed is int && data.guestPocketed >= 0 && data.guestPocketed <= 9
         && data.queenStatus in ['on_board', 'pending_host', 'pending_guest', 'covered_host', 'covered_guest']
         && data.winnerRole in ['host', 'guest']
         && data.winnerName is string && data.winnerName.size() >= 1 && data.winnerName.size() <= 60
+        && (!('loserRole' in data) || data.loserRole in ['host', 'guest'])
+        && (!('loserName' in data) || (data.loserName is string && data.loserName.size() >= 1 && data.loserName.size() <= 60))
+        && (!('finishType' in data) || data.finishType in ['normal', 'forfeit'])
         && data.winReason is string && data.winReason.size() >= 1 && data.winReason.size() <= 140
         && isValidId(data.recordedBy)
         && data.recordedBy == request.auth.uid
         && data.createdAt is timestamp;
     }
 
-    // 4. Collection Rules
-
-    // Private User Profile (PII isolated)
-    match /users/{userId} {
-      allow get: if isValidId(userId) && isOwner(userId);
-      allow list: if false;
-      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
-        && isValidUserPrivate(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
-        && isValidUserPrivate(incoming())
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']);
-      allow delete: if false;
-    }
-
-    // Public Player Stats / Leaderboard (Zero PII)
-    match /players/{playerId} {
-      allow get: if isValidId(playerId) && isSignedIn();
-      allow list: if isSignedIn();
-      allow create: if isValidId(playerId) && isVerifiedUser() && isOwner(playerId)
-        && isValidPlayerPublic(incoming())
-        && incoming().updatedAt == request.time;
-      allow update: if isValidId(playerId) && isVerifiedUser() && isOwner(playerId)
-        && isValidPlayerPublic(incoming())
-        && incoming().uid == existing().uid
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'wins', 'matchesPlayed', 'queensCovered', 'totalPoints', 'updatedAt']);
-      allow delete: if false;
-    }
-
-    // Live Carrom Rooms
     function isRoomParticipant(roomData) {
       return isSignedIn() && (roomData.hostUid == request.auth.uid || roomData.guestUid == request.auth.uid);
     }
 
+    function isRoleParticipant(roomData, peerRole) {
+      return isSignedIn() && (
+        (peerRole == 'host' && roomData.hostUid == request.auth.uid)
+        || (peerRole == 'guest' && roomData.guestUid == request.auth.uid)
+      );
+    }
+
     function isJoinRoomAction() {
-      return existing().status == 'waiting'
+      return existing().status in ['setup', 'waiting']
         && existing().opponentType == 'pvp'
         && existing().guestUid == ''
         && incoming().hostUid == existing().hostUid
         && incoming().guestUid == request.auth.uid
-        && incoming().status == 'playing'
+        && incoming().status in ['setup', 'waiting', 'playing']
         && incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'guestName', 'guestPhoto', 'status', 'lastShotSummary', 'updatedAt']);
+    }
+
+    function isRoomSetupAction() {
+      return existing().status in ['setup', 'waiting']
+        && isRoomParticipant(existing())
+        && incoming().hostUid == existing().hostUid
+        && incoming().roomCode == existing().roomCode
+        && incoming().turnCount == 0
+        && incoming().hostScore == 0
+        && incoming().guestScore == 0
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'mode', 'boardStyle', 'discStyle', 'isPrivate', 'styleFinalized',
+          'opponentType', 'guestUid', 'guestName', 'guestPhoto',
+          'status', 'boardState', 'lastShotSummary', 'voiceLive', 'updatedAt'
+        ]);
     }
 
     function isPlayShotAction() {
@@ -219,7 +322,10 @@ service cloud.firestore {
         && incoming().roomCode == existing().roomCode
         && incoming().mode == existing().mode
         && incoming().opponentType == existing().opponentType
-        && incoming().status in ['playing', 'finished']
+        && (
+          (incoming().status == 'playing' && incoming().winnerRole == '' && incoming().winReason == '')
+          || (incoming().status == 'finished' && incoming().winnerRole in ['host', 'guest'] && incoming().winReason.size() >= 1)
+        )
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'boardState', 'currentTurn', 'hostScore', 'guestScore',
           'hostPocketed', 'guestPocketed', 'queenStatus', 'status',
@@ -263,11 +369,60 @@ service cloud.firestore {
         ]);
     }
 
+    // 4. Collection Rules
+
+    // Private User Profile (PII isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
+        && isValidUserPrivate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
+        && isValidUserPrivate(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Public Player Stats, FriendCode & Leaderboard (Zero PII)
+    match /players/{playerId} {
+      allow get: if isValidId(playerId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(playerId) && isVerifiedUser() && isOwner(playerId)
+        && isValidPlayerPublic(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(playerId) && isVerifiedUser() && isOwner(playerId)
+        && isValidPlayerPublic(incoming())
+        && incoming().uid == existing().uid
+        && (!('friendCode' in existing()) || incoming().friendCode == existing().friendCode)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'friendCode', 'wins', 'losses', 'matchesPlayed', 'queensCovered', 'totalPoints', 'updatedAt']);
+      allow delete: if false;
+
+      // Owner-scoped Friend Circle entries
+      match /friends/{friendUid} {
+        allow get, list: if isValidId(playerId) && isOwner(playerId);
+        allow create, update: if isValidId(playerId) && isValidId(friendUid)
+          && isVerifiedUser() && isOwner(playerId)
+          && isValidFriendEntry(incoming())
+          && incoming().uid == friendUid
+          && incoming().createdAt == request.time;
+        allow delete: if isValidId(playerId) && isValidId(friendUid)
+          && isVerifiedUser() && isOwner(playerId);
+      }
+    }
+
+    // Live Carrom Rooms
     match /rooms/{roomId} {
       allow get: if isValidRoomCode(roomId) && isSignedIn();
-      allow list: if isSignedIn() && (resource.data.status == 'waiting' || resource.data.hostUid == request.auth.uid || resource.data.guestUid == request.auth.uid);
+      allow list: if isSignedIn() && (resource.data.status in ['setup', 'waiting'] || resource.data.hostUid == request.auth.uid || resource.data.guestUid == request.auth.uid);
       allow create: if isValidRoomCode(roomId) && isVerifiedUser()
         && isValidRoom(incoming())
+        && isValidInitialRoom(incoming())
         && incoming().roomCode == roomId
         && incoming().hostUid == request.auth.uid
         && incoming().createdAt == request.time
@@ -276,12 +431,12 @@ service cloud.firestore {
         && isValidRoom(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isJoinRoomAction() || isPlayShotAction() || isVoiceToggleAction() || isRematchVoteAction() || isRematchResetAction());
+        && (isJoinRoomAction() || isRoomSetupAction() || isPlayShotAction() || isVoiceToggleAction() || isRematchVoteAction() || isRematchResetAction());
       allow delete: if isValidRoomCode(roomId) && isVerifiedUser()
         && existing().hostUid == request.auth.uid
-        && existing().status == 'waiting';
+        && existing().status in ['setup', 'waiting'];
 
-      // Room Cheers Subcollection (Master Gate via parent room)
+      // Room Cheers & Emoji Reactions Subcollection (Master Gate via parent room)
       match /cheers/{cheerId} {
         allow get: if isValidRoomCode(roomId) && isValidId(cheerId) && isSignedIn()
           && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data);
@@ -294,6 +449,100 @@ service cloud.firestore {
           && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data);
         allow update, delete: if false;
       }
+
+      // Live Striker, Aiming & Shot Playback Sync Subcollection (Master Gate)
+      match /live/{liveId} {
+        allow get: if isValidRoomCode(roomId) && liveId == 'turn' && isSignedIn()
+          && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data);
+        allow list: if isSignedIn()
+          && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data);
+        allow create: if isValidRoomCode(roomId) && liveId == 'turn' && isVerifiedUser()
+          && isValidRoomLiveTurn(incoming())
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data)
+          && isRoleParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data, incoming().actorRole);
+        allow update: if isValidRoomCode(roomId) && liveId == 'turn' && isVerifiedUser()
+          && isValidRoomLiveTurn(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'actorUid', 'actorRole', 'turnCount', 'strikerX', 'aimAngleRad',
+            'aimPowerPct', 'isAiming', 'shotSeq', 'shotVx', 'shotVy',
+            'shotStrikerX', 'shotStrikerY', 'shotTurnCount', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data)
+          && isRoleParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data, incoming().actorRole);
+        allow delete: if false;
+      }
+
+      // WebRTC Voice Signaling Subcollection (Master Gate)
+      match /voice/{peerRole} {
+        allow get: if isValidRoomCode(roomId) && peerRole in ['host', 'guest'] && isSignedIn()
+          && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data);
+        allow list: if isSignedIn()
+          && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data);
+        allow create: if isValidRoomCode(roomId) && peerRole in ['host', 'guest'] && isVerifiedUser()
+          && isValidRoomVoiceSignal(incoming())
+          && incoming().role == peerRole
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && isRoleParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data, peerRole);
+        allow update: if isValidRoomCode(roomId) && peerRole in ['host', 'guest'] && isVerifiedUser()
+          && isValidRoomVoiceSignal(incoming())
+          && incoming().role == peerRole
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'sessionId', 'sdpType', 'sdp', 'candidates', 'micActive', 'speaking', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && isRoleParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data, peerRole);
+        allow delete: if isValidRoomCode(roomId) && peerRole in ['host', 'guest'] && isVerifiedUser()
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && isRoleParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data, peerRole);
+      }
+    }
+
+    // Real-Time Match & Friend Invites
+    match /invites/{inviteId} {
+      allow get: if isValidId(inviteId) && isSignedIn()
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+      allow create: if isValidId(inviteId) && isVerifiedUser()
+        && isValidGameInvite(incoming())
+        && incoming().inviteId == inviteId
+        && incoming().fromUid == request.auth.uid
+        && incoming().toUid != request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().kind == 'match'
+            && isValidRoomCode(incoming().roomCode)
+            && exists(/databases/$(database)/documents/rooms/$(incoming().roomCode)))
+          || (incoming().kind == 'friend'
+            && exists(/databases/$(database)/documents/players/$(incoming().toUid)))
+        );
+      allow update: if isValidId(inviteId) && isVerifiedUser()
+        && isValidGameInvite(incoming())
+        && incoming().inviteId == existing().inviteId
+        && incoming().kind == existing().kind
+        && incoming().roomCode == existing().roomCode
+        && incoming().mode == existing().mode
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'pending'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && (
+          (existing().toUid == request.auth.uid && incoming().status in ['accepted', 'declined'])
+          || (existing().fromUid == request.auth.uid && incoming().status == 'cancelled')
+        );
+      allow delete: if isValidId(inviteId) && isVerifiedUser()
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
     }
 
     // Completed Match History (Scoped to Participants, Immutable)

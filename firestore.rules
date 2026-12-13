@@ -163,6 +163,81 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidRoomLiveTurn(data) {
+      return data.keys().hasAll([
+          'actorUid', 'actorRole', 'turnCount', 'strikerX', 'aimAngleRad',
+          'aimPowerPct', 'isAiming', 'shotSeq', 'shotVx', 'shotVy',
+          'shotStrikerX', 'shotStrikerY', 'shotTurnCount', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'actorUid', 'actorRole', 'turnCount', 'strikerX', 'aimAngleRad',
+          'aimPowerPct', 'isAiming', 'shotSeq', 'shotVx', 'shotVy',
+          'shotStrikerX', 'shotStrikerY', 'shotTurnCount', 'updatedAt'
+        ])
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.actorRole in ['host', 'guest']
+        && data.turnCount is int && data.turnCount >= 0 && data.turnCount <= 500
+        && data.strikerX is number && data.strikerX >= 100 && data.strikerX <= 500
+        && data.aimAngleRad is number && data.aimAngleRad >= -7 && data.aimAngleRad <= 7
+        && data.aimPowerPct is int && data.aimPowerPct >= 0 && data.aimPowerPct <= 100
+        && data.isAiming is bool
+        && data.shotSeq is int && data.shotSeq >= 0 && data.shotSeq <= 100000
+        && data.shotVx is number && data.shotVx >= -40 && data.shotVx <= 40
+        && data.shotVy is number && data.shotVy >= -40 && data.shotVy <= 40
+        && data.shotStrikerX is number && data.shotStrikerX >= 100 && data.shotStrikerX <= 500
+        && data.shotStrikerY is number && data.shotStrikerY >= 80 && data.shotStrikerY <= 520
+        && data.shotTurnCount is int && data.shotTurnCount >= 0 && data.shotTurnCount <= 500
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomVoiceSignal(data) {
+      return data.keys().hasAll([
+          'uid', 'role', 'sessionId', 'sdpType', 'sdp',
+          'candidates', 'micActive', 'speaking', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'role', 'sessionId', 'sdpType', 'sdp',
+          'candidates', 'micActive', 'speaking', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.role in ['host', 'guest']
+        && data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 64
+        && data.sdpType in ['', 'offer', 'answer']
+        && data.sdp is string && data.sdp.size() <= 24576
+        && data.candidates is list && data.candidates.size() <= 35
+        && (data.candidates.size() == 0 || (data.candidates[0] is string && data.candidates[0].size() <= 512))
+        && data.micActive is bool
+        && data.speaking is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGameInvite(data) {
+      return data.keys().hasAll([
+          'inviteId', 'kind', 'roomCode', 'mode',
+          'fromUid', 'fromName', 'toUid', 'toName',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'inviteId', 'kind', 'roomCode', 'mode',
+          'fromUid', 'fromName', 'fromPhoto', 'toUid', 'toName',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.inviteId)
+        && data.kind in ['match', 'friend']
+        && data.roomCode is string && data.roomCode.size() <= 16
+        && data.mode in ['classic', 'disc-pool', 'freestyle']
+        && isValidId(data.fromUid)
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 60
+        && (!('fromPhoto' in data) || (data.fromPhoto is string && data.fromPhoto.size() <= 32768))
+        && isValidId(data.toUid)
+        && data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 60
+        && data.status in ['pending', 'accepted', 'declined', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidMatchRecord(data) {
       return data.keys().hasAll([
           'roomCode', 'mode', 'opponentType',
@@ -205,6 +280,13 @@ service cloud.firestore {
 
     function isRoomParticipant(roomData) {
       return isSignedIn() && (roomData.hostUid == request.auth.uid || roomData.guestUid == request.auth.uid);
+    }
+
+    function isRoleParticipant(roomData, peerRole) {
+      return isSignedIn() && (
+        (peerRole == 'host' && roomData.hostUid == request.auth.uid)
+        || (peerRole == 'guest' && roomData.guestUid == request.auth.uid)
+      );
     }
 
     function isJoinRoomAction() {
@@ -367,6 +449,100 @@ service cloud.firestore {
           && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data);
         allow update, delete: if false;
       }
+
+      // Live Striker, Aiming & Shot Playback Sync Subcollection (Master Gate)
+      match /live/{liveId} {
+        allow get: if isValidRoomCode(roomId) && liveId == 'turn' && isSignedIn()
+          && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data);
+        allow list: if isSignedIn()
+          && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data);
+        allow create: if isValidRoomCode(roomId) && liveId == 'turn' && isVerifiedUser()
+          && isValidRoomLiveTurn(incoming())
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data)
+          && isRoleParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data, incoming().actorRole);
+        allow update: if isValidRoomCode(roomId) && liveId == 'turn' && isVerifiedUser()
+          && isValidRoomLiveTurn(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'actorUid', 'actorRole', 'turnCount', 'strikerX', 'aimAngleRad',
+            'aimPowerPct', 'isAiming', 'shotSeq', 'shotVx', 'shotVy',
+            'shotStrikerX', 'shotStrikerY', 'shotTurnCount', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data)
+          && isRoleParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data, incoming().actorRole);
+        allow delete: if false;
+      }
+
+      // WebRTC Voice Signaling Subcollection (Master Gate)
+      match /voice/{peerRole} {
+        allow get: if isValidRoomCode(roomId) && peerRole in ['host', 'guest'] && isSignedIn()
+          && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data);
+        allow list: if isSignedIn()
+          && isRoomParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data);
+        allow create: if isValidRoomCode(roomId) && peerRole in ['host', 'guest'] && isVerifiedUser()
+          && isValidRoomVoiceSignal(incoming())
+          && incoming().role == peerRole
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && isRoleParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data, peerRole);
+        allow update: if isValidRoomCode(roomId) && peerRole in ['host', 'guest'] && isVerifiedUser()
+          && isValidRoomVoiceSignal(incoming())
+          && incoming().role == peerRole
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'sessionId', 'sdpType', 'sdp', 'candidates', 'micActive', 'speaking', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && isRoleParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data, peerRole);
+        allow delete: if isValidRoomCode(roomId) && peerRole in ['host', 'guest'] && isVerifiedUser()
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && isRoleParticipant(get(/databases/$(database)/documents/rooms/$(roomId)).data, peerRole);
+      }
+    }
+
+    // Real-Time Match & Friend Invites
+    match /invites/{inviteId} {
+      allow get: if isValidId(inviteId) && isSignedIn()
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+      allow create: if isValidId(inviteId) && isVerifiedUser()
+        && isValidGameInvite(incoming())
+        && incoming().inviteId == inviteId
+        && incoming().fromUid == request.auth.uid
+        && incoming().toUid != request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().kind == 'match'
+            && isValidRoomCode(incoming().roomCode)
+            && exists(/databases/$(database)/documents/rooms/$(incoming().roomCode)))
+          || (incoming().kind == 'friend'
+            && exists(/databases/$(database)/documents/players/$(incoming().toUid)))
+        );
+      allow update: if isValidId(inviteId) && isVerifiedUser()
+        && isValidGameInvite(incoming())
+        && incoming().inviteId == existing().inviteId
+        && incoming().kind == existing().kind
+        && incoming().roomCode == existing().roomCode
+        && incoming().mode == existing().mode
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'pending'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && (
+          (existing().toUid == request.auth.uid && incoming().status in ['accepted', 'declined'])
+          || (existing().fromUid == request.auth.uid && incoming().status == 'cancelled')
+        );
+      allow delete: if isValidId(inviteId) && isVerifiedUser()
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
     }
 
     // Completed Match History (Scoped to Participants, Immutable)

@@ -14,8 +14,12 @@ interface FriendCircleViewProps {
   myStats: PlayerPublicStats | null;
   friends: FriendEntry[];
   clubPlayers: PlayerPublicStats[];
-  onAddFriendByCode: (code: string) => Promise<FriendEntry>;
+  onAddFriendByCode: (
+    code: string,
+    optimisticMember?: PlayerPublicStats
+  ) => Promise<FriendEntry>;
   onChallenge: (opponentType: OpponentType) => Promise<void>;
+  onInviteFriend: (friend: FriendEntry) => Promise<void>;
   onOpenSettings: () => void;
   onSelectNavTab: (tab: AppNavTab) => void;
 }
@@ -27,6 +31,7 @@ export function FriendCircleView({
   clubPlayers,
   onAddFriendByCode,
   onChallenge,
+  onInviteFriend,
   onOpenSettings,
   onSelectNavTab,
 }: FriendCircleViewProps) {
@@ -35,6 +40,8 @@ export function FriendCircleView({
   const [uidError, setUidError] = useState(false);
   const [adding, setAdding] = useState(false);
   const [copiedUid, setCopiedUid] = useState(false);
+  const [sharedLink, setSharedLink] = useState(false);
+  const [recentlyAddedName, setRecentlyAddedName] = useState('');
   const [sentChallengeId, setSentChallengeId] = useState<string | null>(null);
   const uidInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -49,6 +56,32 @@ export function FriendCircleView({
     setTimeout(() => setCopiedUid(false), 1500);
   };
 
+  const handleShareFriendInvite = () => {
+    const url = `${window.location.origin}?friend=${encodeURIComponent(myFriendCode)}`;
+    if (navigator.share) {
+      navigator
+        .share({
+          title: 'Add me on Carrom Strike',
+          text: `Add me to your Carrom Strike Friend Circle! UID: ${myFriendCode}`,
+          url,
+        })
+        .catch(() => {});
+    } else if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    setSharedLink(true);
+    setTimeout(() => setSharedLink(false), 2000);
+  };
+
+  const markFriendAddedNow = (name: string, code: string) => {
+    setUidError(false);
+    setUidStatus(`Friend Added: ${name} (${code}) is now in Your Circle!`);
+    setRecentlyAddedName(name);
+    setTimeout(() => {
+      setRecentlyAddedName((curr) => (curr === name ? '' : curr));
+    }, 3500);
+  };
+
   const handleAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const raw = uidInput.trim().toUpperCase();
@@ -61,7 +94,7 @@ export function FriendCircleView({
     setUidError(false);
     try {
       const added = await onAddFriendByCode(raw);
-      setUidStatus(`Added ${added.displayName} (${added.friendCode}) to Your Circle!`);
+      markFriendAddedNow(added.displayName, added.friendCode);
       setUidInput('');
     } catch (err) {
       setUidError(true);
@@ -73,9 +106,17 @@ export function FriendCircleView({
     }
   };
 
-  const handleChallengeClick = async (id: string, opponentType: OpponentType) => {
+  const handleChallengeClick = async (
+    id: string,
+    opponentType: OpponentType,
+    friend?: FriendEntry
+  ) => {
     setSentChallengeId(id);
-    await onChallenge(opponentType);
+    if (friend) {
+      await onInviteFriend(friend);
+    } else {
+      await onChallenge(opponentType);
+    }
     setTimeout(() => setSentChallengeId(null), 1500);
   };
 
@@ -140,16 +181,28 @@ export function FriendCircleView({
                 Add by Unique UID
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={handleCopyUid}
-              className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-label-sm hover:text-light-primary dark:hover:text-dark-primary transition-colors"
-            >
-              <span>{copiedUid ? 'Copied!' : `UID: ${myFriendCode}`}</span>
-              <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-                content_copy
-              </span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleCopyUid}
+                className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-label-sm hover:text-light-primary dark:hover:text-dark-primary transition-colors"
+              >
+                <span>{copiedUid ? 'Copied!' : `UID: ${myFriendCode}`}</span>
+                <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                  content_copy
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleShareFriendInvite}
+                className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary font-label text-label-sm hover:bg-light-primary/20 transition-colors"
+              >
+                <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                  share
+                </span>
+                <span>{sharedLink ? 'Link Copied!' : 'Invite Link'}</span>
+              </button>
+            </div>
           </div>
 
           <form onSubmit={handleAddSubmit} className="flex items-center gap-gutter-sm">
@@ -183,7 +236,7 @@ export function FriendCircleView({
               className={`font-body text-body-sm ${
                 uidError
                   ? 'text-light-error dark:text-dark-error'
-                  : 'text-light-primary dark:text-dark-primary'
+                  : 'text-light-primary dark:text-dark-primary font-medium'
               }`}
             >
               {uidStatus}
@@ -203,6 +256,18 @@ export function FriendCircleView({
           </div>
 
           <div className="flex flex-col gap-gutter-sm">
+            {recentlyAddedName && (
+              <div
+                role="status"
+                className="rounded-lg bg-light-primary/15 dark:bg-dark-primary/20 border border-light-primary/40 dark:border-dark-primary/40 px-3 py-2 flex items-center gap-2 text-light-primary dark:text-dark-primary font-label text-label-md"
+              >
+                <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                  check_circle
+                </span>
+                <span>Friend Added: {recentlyAddedName} is ready to play!</span>
+              </div>
+            )}
+
             {/* Tara AI */}
             <div className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container p-gutter-md shadow-sm flex items-center justify-between gap-gutter-sm">
               <div className="flex items-center gap-gutter-sm min-w-0">
@@ -252,16 +317,16 @@ export function FriendCircleView({
                       {friend.displayName}
                     </span>
                     <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                      In voice lobby · {friend.friendCode}
+                      Friend Added · {friend.friendCode}
                     </span>
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleChallengeClick(friend.uid, 'pvp')}
+                  onClick={() => handleChallengeClick(friend.uid, 'pvp', friend)}
                   className="shrink-0 px-3.5 py-1.5 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-variant dark:hover:bg-dark-surface-variant transition-colors duration-state-change ease-state-change"
                 >
-                  <span>{sentChallengeId === friend.uid ? 'Sent!' : 'Challenge'}</span>
+                  <span>{sentChallengeId === friend.uid ? 'Invited!' : 'Challenge'}</span>
                 </button>
               </div>
             ))}
@@ -295,20 +360,15 @@ export function FriendCircleView({
                     <button
                       type="button"
                       onClick={() => {
-                        setUidInput(member.friendCode);
-                        onAddFriendByCode(member.friendCode)
-                          .then((added) => {
-                            setUidError(false);
-                            setUidStatus(`Added ${added.displayName} (${added.friendCode})!`);
-                          })
-                          .catch((err) => {
-                            setUidError(true);
-                            setUidStatus(
-                              err instanceof Error ? err.message : 'Unable to add.'
-                            );
-                          });
+                        markFriendAddedNow(member.displayName, member.friendCode);
+                        onAddFriendByCode(member.friendCode, member).catch((err) => {
+                          setUidError(true);
+                          setUidStatus(
+                            err instanceof Error ? err.message : 'Unable to add.'
+                          );
+                        });
                       }}
-                      className="shrink-0 px-3 py-1 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-sm hover:bg-light-surface-variant"
+                      className="shrink-0 px-3 py-1 rounded-full bg-light-primary/15 text-light-primary dark:text-dark-primary font-label text-label-sm hover:bg-light-primary/25"
                     >
                       Add
                     </button>

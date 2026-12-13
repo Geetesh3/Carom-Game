@@ -426,6 +426,170 @@
         "recordedBy",
         "createdAt"
       ]
+    },
+    "RoomLiveTurn": {
+      "title": "RoomLiveTurn",
+      "description": "Real-time striker baseline position, aim trajectory, and shot trigger for live opponent gameplay sync.",
+      "type": "object",
+      "properties": {
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["host", "guest"]
+        },
+        "turnCount": { "type": "integer" },
+        "strikerX": { "type": "number" },
+        "aimAngleRad": { "type": "number" },
+        "aimPowerPct": { "type": "integer" },
+        "isAiming": { "type": "boolean" },
+        "shotSeq": { "type": "integer" },
+        "shotVx": { "type": "number" },
+        "shotVy": { "type": "number" },
+        "shotStrikerX": { "type": "number" },
+        "shotStrikerY": { "type": "number" },
+        "shotTurnCount": { "type": "integer" },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "actorUid",
+        "actorRole",
+        "turnCount",
+        "strikerX",
+        "aimAngleRad",
+        "aimPowerPct",
+        "isAiming",
+        "shotSeq",
+        "shotVx",
+        "shotVy",
+        "shotStrikerX",
+        "shotStrikerY",
+        "shotTurnCount",
+        "updatedAt"
+      ]
+    },
+    "RoomVoiceSignal": {
+      "title": "RoomVoiceSignal",
+      "description": "WebRTC peer-to-peer audio offer, answer, ICE candidates, and live voice activity per room role.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["host", "guest"]
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "sdpType": {
+          "type": "string",
+          "enum": ["", "offer", "answer"]
+        },
+        "sdp": {
+          "type": "string",
+          "maxLength": 24576
+        },
+        "candidates": {
+          "type": "array"
+        },
+        "micActive": { "type": "boolean" },
+        "speaking": { "type": "boolean" },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "role", "sessionId", "sdpType", "sdp", "candidates", "micActive", "speaking", "updatedAt"]
+    },
+    "GameInvite": {
+      "title": "GameInvite",
+      "description": "Real-time match join invite and friend circle invite notifications.",
+      "type": "object",
+      "properties": {
+        "inviteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["match", "friend"]
+        },
+        "roomCode": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["classic", "disc-pool", "freestyle"]
+        },
+        "fromUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "fromPhoto": {
+          "type": "string",
+          "maxLength": 32768
+        },
+        "toUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined", "cancelled"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "inviteId",
+        "kind",
+        "roomCode",
+        "mode",
+        "fromUid",
+        "fromName",
+        "toUid",
+        "toName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -448,6 +612,18 @@
     "/rooms/{roomId}/cheers/{cheerId}": {
       "schema": { "$ref": "#/entities/RoomCheer" },
       "description": "Live cheer and emoji reactions inside a Carrom room."
+    },
+    "/rooms/{roomId}/live/{liveId}": {
+      "schema": { "$ref": "#/entities/RoomLiveTurn" },
+      "description": "Live striker position, aiming arrow, and shot launch sync inside a Carrom room."
+    },
+    "/rooms/{roomId}/voice/{peerRole}": {
+      "schema": { "$ref": "#/entities/RoomVoiceSignal" },
+      "description": "WebRTC signaling and mic activity inside a Carrom room."
+    },
+    "/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/GameInvite" },
+      "description": "Real-time match join notifications and friend circle invites."
     },
     "/matches/{matchId}": {
       "schema": { "$ref": "#/entities/MatchRecord" },

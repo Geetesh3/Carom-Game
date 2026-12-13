@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { WebRTCVoiceState } from '../hooks/useWebRTCVoice';
+import { soundFX } from '../lib/sound';
 import {
   formatBoardStyleLabel,
   formatDiscStyleLabel,
@@ -7,6 +9,7 @@ import {
   STITCH_TARA_AVATAR_URL,
   type BoardStyle,
   type DiscStyle,
+  type FriendEntry,
   type GameMode,
   type OpponentType,
   type PlayerRole,
@@ -17,6 +20,9 @@ import { PlayerAvatar } from './PlayerAvatar';
 interface PrivateRoomSetupViewProps {
   room: RoomDocument;
   myRole: PlayerRole;
+  friends?: FriendEntry[];
+  micActive?: boolean;
+  voiceState?: WebRTCVoiceState;
   onUpdateSetup: (updates: {
     mode?: GameMode;
     boardStyle?: BoardStyle;
@@ -27,6 +33,7 @@ interface PrivateRoomSetupViewProps {
     status?: 'setup' | 'waiting' | 'playing';
   }) => Promise<void>;
   onToggleVoice: () => Promise<void>;
+  onInviteFriendToRoom?: (friend: FriendEntry) => Promise<void>;
   onBack: () => Promise<void>;
 }
 
@@ -82,19 +89,38 @@ const BOARD_CONFIGS: Record<
 export function PrivateRoomSetupView({
   room,
   myRole,
+  friends = [],
+  micActive,
+  voiceState,
   onUpdateSetup,
   onToggleVoice,
+  onInviteFriendToRoom,
   onBack,
 }: PrivateRoomSetupViewProps) {
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [invitedFriendUids, setInvitedFriendUids] = useState<Record<string, boolean>>({});
+  const [joinedAlertName, setJoinedAlertName] = useState('');
+  const prevGuestUidRef = useRef<string>(room.guestUid);
 
   const isHost = myRole === 'host';
   const hasSecondPlayer = room.opponentType === 'bot' || Boolean(room.guestUid);
   const boardStyle: BoardStyle = room.boardStyle || 'classic';
   const discStyle: DiscStyle = room.discStyle || 'wood';
   const boardCfg = BOARD_CONFIGS[boardStyle] || BOARD_CONFIGS.classic;
+  const effectiveMicOn = micActive ?? room.voiceLive;
+
+  useEffect(() => {
+    const prev = prevGuestUidRef.current;
+    prevGuestUidRef.current = room.guestUid;
+    if (!prev && room.guestUid && room.opponentType === 'pvp') {
+      soundFX.playCheer();
+      setJoinedAlertName(room.guestName || 'Friend');
+      const timer = window.setTimeout(() => setJoinedAlertName(''), 3500);
+      return () => clearTimeout(timer);
+    }
+  }, [room.guestUid, room.guestName, room.opponentType]);
 
   const visiblePreviewDiscs =
     room.mode === 'disc-pool'
@@ -114,12 +140,27 @@ export function PrivateRoomSetupView({
   };
 
   const handleShareLink = () => {
-    const shareText = `Join my Carrom Strike match! Room Code: ${room.roomCode} (${window.location.origin})`;
-    if (navigator.clipboard?.writeText) {
+    const joinUrl = `${window.location.origin}?room=${encodeURIComponent(room.roomCode)}`;
+    const shareText = `Join my Carrom Strike match! Room Code: ${room.roomCode} — ${joinUrl}`;
+    if (navigator.share) {
+      navigator
+        .share({
+          title: 'Join my Carrom Strike match',
+          text: `Room Code: ${room.roomCode}`,
+          url: joinUrl,
+        })
+        .catch(() => {});
+    } else if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(shareText).catch(() => {});
     }
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
+  };
+
+  const handleNotifyFriend = async (friend: FriendEntry) => {
+    if (!onInviteFriendToRoom) return;
+    setInvitedFriendUids((prev) => ({ ...prev, [friend.uid]: true }));
+    await onInviteFriendToRoom(friend).catch(() => {});
   };
 
   const handleStartMatch = async () => {
@@ -221,6 +262,58 @@ export function PrivateRoomSetupView({
               <span className="w-5 h-5 rounded-full bg-light-on-primary shadow-sm" />
             </button>
           </div>
+
+          {joinedAlertName && (
+            <div
+              role="status"
+              className="rounded-lg bg-light-primary/15 dark:bg-dark-primary/20 px-3 py-2 flex items-center gap-2 text-light-primary dark:text-dark-primary font-label text-label-md"
+            >
+              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                notifications_active
+              </span>
+              <span>{joinedAlertName} joined your table!</span>
+            </div>
+          )}
+
+          {isHost &&
+            room.opponentType === 'pvp' &&
+            !room.guestUid &&
+            friends.length > 0 &&
+            onInviteFriendToRoom && (
+              <div className="flex flex-col gap-1.5 pt-1 border-t border-light-outline-variant/30 dark:border-dark-outline-variant/30">
+                <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Send Live Join Notification
+                </span>
+                <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                  {friends.slice(0, 6).map((f) => {
+                    const sent = Boolean(invitedFriendUids[f.uid]);
+                    return (
+                      <button
+                        key={f.uid}
+                        type="button"
+                        disabled={sent}
+                        onClick={() => handleNotifyFriend(f)}
+                        className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full font-label text-label-sm transition-colors ${
+                          sent
+                            ? 'bg-light-primary/15 text-light-primary dark:text-dark-primary'
+                            : 'bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-variant'
+                        }`}
+                      >
+                        <PlayerAvatar
+                          src={f.photoURL}
+                          name={f.displayName}
+                          sizeClass="w-5 h-5"
+                        />
+                        <span className="max-w-[96px] truncate">{f.displayName}</span>
+                        <span className="text-[11px] opacity-80">
+                          {sent ? 'Sent' : 'Invite'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
         </section>
 
         {/* 2-Player Matchup Slots */}
@@ -698,21 +791,38 @@ export function PrivateRoomSetupView({
                   Live Voice Chat
                 </span>
                 <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Mic active on match start
+                  {voiceState?.status === 'connected'
+                    ? 'WebRTC audio connected'
+                    : voiceState?.status === 'connecting'
+                    ? 'Connecting live audio...'
+                    : voiceState?.status === 'mic-denied'
+                    ? 'Mic blocked — listening only'
+                    : 'Mic active on match start'}
                 </span>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={onToggleVoice}
-              className={`px-2.5 py-1 rounded-full font-label text-label-sm ${
-                room.voiceLive
-                  ? 'bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary'
-                  : 'bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface-variant'
-              }`}
-            >
-              {room.voiceLive ? 'On' : 'Muted'}
-            </button>
+            <div className="flex items-center gap-1.5">
+              {voiceState?.status === 'mic-denied' && (
+                <button
+                  type="button"
+                  onClick={voiceState.retryMic}
+                  className="px-2.5 py-1 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-sm"
+                >
+                  Retry Mic
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onToggleVoice}
+                className={`px-2.5 py-1 rounded-full font-label text-label-sm ${
+                  effectiveMicOn
+                    ? 'bg-light-surface-variant dark:bg-dark-surface-variant text-light-primary dark:text-dark-primary'
+                    : 'bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface-variant'
+                }`}
+              >
+                {effectiveMicOn ? 'On' : 'Muted'}
+              </button>
+            </div>
           </div>
         </section>
       </main>

@@ -1,6 +1,6 @@
 {
   "name": "BoardRoom — Carrom Multiplayer & Rules",
   "description": "Real-time Carrom multiplayer board rooms, physics engine, Queen cover rules, match victory celebrations, and rematches backed by Firestore.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

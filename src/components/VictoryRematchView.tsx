@@ -7,6 +7,7 @@ import {
   type RoomCheer,
   type RoomDocument,
 } from '../types/carrom';
+import type { WebRTCVoiceState } from '../hooks/useWebRTCVoice';
 import { PlayerAvatar } from './PlayerAvatar';
 import { soundFX } from '../lib/sound';
 
@@ -24,6 +25,8 @@ interface VictoryRematchViewProps {
   cheers: RoomCheer[];
   isHistoryPreview?: boolean;
   rematchPending: boolean;
+  micActive?: boolean;
+  voiceState?: WebRTCVoiceState;
   onSendCheer: (cheerType: CheerType, label: string) => Promise<void>;
   onToggleVoice: () => Promise<void>;
   onPlayRematch: () => Promise<void>;
@@ -43,11 +46,14 @@ export function VictoryRematchView({
   cheers,
   isHistoryPreview = false,
   rematchPending,
+  micActive,
+  voiceState,
   onSendCheer,
   onToggleVoice,
   onPlayRematch,
   onBackToLobby,
 }: VictoryRematchViewProps) {
+  const effectiveMic = micActive ?? room.voiceLive;
   const [burstPieces, setBurstPieces] = useState<BurstPiece[]>([]);
   const [cheerStatus, setCheerStatus] = useState<string>('');
   const [sendingCheer, setSendingCheer] = useState(false);
@@ -137,16 +143,26 @@ export function VictoryRematchView({
           type="button"
           onClick={onToggleVoice}
           className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full font-label text-label-sm transition-colors whitespace-nowrap shrink-0 ${
-            room.voiceLive
+            effectiveMic
               ? 'bg-light-primary/10 text-light-primary dark:bg-dark-primary/15 dark:text-dark-primary'
               : 'bg-light-surface-container-high text-light-on-surface-variant dark:bg-dark-surface-container-high dark:text-dark-on-surface-variant'
           }`}
-          title="Toggle table sound & voice status"
+          title="Toggle microphone"
         >
           <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-            {room.voiceLive ? 'graphic_eq' : 'volume_off'}
+            {effectiveMic
+              ? voiceState?.isLocalSpeaking || voiceState?.isRemoteSpeaking
+                ? 'graphic_eq'
+                : 'mic'
+              : 'mic_off'}
           </span>
-          <span>{room.voiceLive ? 'Voice Still Live' : 'Audio Muted'}</span>
+          <span>
+            {effectiveMic
+              ? voiceState?.status === 'connected'
+                ? 'Voice Connected'
+                : 'Voice Still Live'
+              : 'Mic Muted'}
+          </span>
         </button>
       </header>
 

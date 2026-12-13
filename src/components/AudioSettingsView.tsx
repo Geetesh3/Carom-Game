@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import type { AudioSettingsPrefs, PlayerPublicStats } from '../types/carrom';
 import { AvatarCropModal } from './AvatarCropModal';
 import { PlayerAvatar } from './PlayerAvatar';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AudioSettingsViewProps {
   user: User;
@@ -35,11 +36,24 @@ export function AudioSettingsView({
   const [savingName, setSavingName] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
   const [cropFile, setCropFile] = useState<File | null>(null);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setNameInput(activeName);
   }, [activeName]);
+
+  const handleRequestNotifications = async () => {
+    if (typeof Notification === 'undefined') return;
+    try {
+      const res = await Notification.requestPermission();
+      setNotifPerm(res);
+    } catch {
+      // ignore unsupported permission contexts
+    }
+  };
 
   const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -324,6 +338,61 @@ export function AudioSettingsView({
             >
               <span className="w-5 h-5 rounded-full bg-light-on-primary shadow-sm" />
             </button>
+          </div>
+        </section>
+
+        {/* PWA App Install & Invite Notifications */}
+        <section className="rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md flex flex-col gap-gutter-md">
+          <h2 className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
+            App &amp; Join Alerts
+          </h2>
+
+          <div className="flex items-center justify-between gap-gutter-sm">
+            <div className="flex flex-col">
+              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                Install Carrom Strike App
+              </span>
+              <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Full-screen PWA on home screen &amp; offline ready
+              </span>
+            </div>
+            <PWAInstallButton showUnavailableHint />
+          </div>
+
+          <div className="flex items-center justify-between gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant/40 dark:border-dark-outline-variant/40">
+            <div className="flex flex-col">
+              <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                Background Invite Alerts
+              </span>
+              <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {notifPerm === 'granted'
+                  ? 'Push notifications enabled for friend invites'
+                  : notifPerm === 'denied'
+                  ? 'Blocked in browser settings (in-app banner stays active)'
+                  : notifPerm === 'unsupported'
+                  ? 'In-app live notification banners active'
+                  : 'Notify when friends invite you to a match'}
+              </span>
+            </div>
+            {notifPerm === 'default' ? (
+              <button
+                type="button"
+                onClick={handleRequestNotifications}
+                className="shrink-0 px-3 py-1.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container"
+              >
+                Enable
+              </button>
+            ) : (
+              <span
+                className={`shrink-0 px-2.5 py-1 rounded-full font-label text-label-sm ${
+                  notifPerm === 'granted'
+                    ? 'bg-light-primary/15 text-light-primary dark:text-dark-primary'
+                    : 'bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface-variant'
+                }`}
+              >
+                {notifPerm === 'granted' ? 'Enabled' : notifPerm === 'denied' ? 'Blocked' : 'In-App'}
+              </span>
+            )}
           </div>
         </section>
       </main>

@@ -120,6 +120,58 @@ export interface AudioSettingsPrefs {
   hapticsEnabled: boolean;
 }
 
+export interface RoomLiveTurn {
+  actorUid: string;
+  actorRole: PlayerRole;
+  turnCount: number;
+  strikerX: number;
+  aimAngleRad: number;
+  aimPowerPct: number;
+  isAiming: boolean;
+  shotSeq: number;
+  shotVx: number;
+  shotVy: number;
+  shotStrikerX: number;
+  shotStrikerY: number;
+  shotTurnCount: number;
+  updatedAt?: unknown;
+}
+
+export interface RoomVoiceSignal {
+  uid: string;
+  role: PlayerRole;
+  sessionId: string;
+  sdpType: '' | 'offer' | 'answer';
+  sdp: string;
+  candidates: string[];
+  micActive: boolean;
+  speaking: boolean;
+  updatedAt?: unknown;
+}
+
+export type VoiceConnectionStatus =
+  | 'off'
+  | 'bot-ready'
+  | 'connecting'
+  | 'connected'
+  | 'mic-denied'
+  | 'unsupported';
+
+export interface GameInvite {
+  inviteId: string;
+  kind: 'match' | 'friend';
+  roomCode: string;
+  mode: GameMode;
+  fromUid: string;
+  fromName: string;
+  fromPhoto?: string;
+  toUid: string;
+  toName: string;
+  status: 'pending' | 'accepted' | 'declined' | 'cancelled';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export function formatModeLabel(mode: GameMode): string {
   if (mode === 'disc-pool') return 'Disc Pool';
   if (mode === 'freestyle') return 'Freestyle';

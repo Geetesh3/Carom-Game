@@ -23,12 +23,14 @@ import {
   type CheerType,
   type DiscStyle,
   type FriendEntry,
+  type GameInvite,
   type GameMode,
   type MatchRecord,
   type OpponentType,
   type PlayerPublicStats,
   type PlayerRole,
   type RoomDocument,
+  type RoomLiveTurn,
 } from '../types/carrom';
 
 function sanitizeName(name: string | null | undefined, fallback = 'Player'): string {
@@ -838,5 +840,137 @@ export async function addFriendByCode(
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, `players/${myUid}/friends`);
+  }
+}
+
+export async function ensureFriendAddedByUid(params: {
+  myUid: string;
+  friendUid: string;
+  fallbackName?: string;
+  fallbackPhoto?: string;
+}): Promise<FriendEntry | null> {
+  const { myUid, friendUid, fallbackName, fallbackPhoto } = params;
+  if (!myUid || !friendUid || friendUid === myUid || friendUid === 'BOT_TARA') {
+    return null;
+  }
+
+  try {
+    const existingFriend = await getDoc(
+      doc(db, 'players', myUid, 'friends', friendUid)
+    );
+    if (existingFriend.exists()) {
+      return existingFriend.data() as FriendEntry;
+    }
+
+    const playerSnap = await getDoc(doc(db, 'players', friendUid));
+    const playerData = playerSnap.exists()
+      ? (playerSnap.data() as Partial<PlayerPublicStats>)
+      : null;
+
+    const friendCode =
+      playerData?.friendCode || generateFriendCode(friendUid);
+    const displayName = sanitizeName(
+      playerData?.displayName || fallbackName,
+      'Carrom Player'
+    );
+    const photoURL = sanitizePhoto(playerData?.photoURL || fallbackPhoto);
+
+    const entry: FriendEntry = {
+      uid: friendUid,
+      friendCode,
+      displayName,
+      photoURL,
+    };
+
+    await setDoc(doc(db, 'players', myUid, 'friends', friendUid), {
+      ...entry,
+      createdAt: serverTimestamp(),
+    });
+
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+export async function publishLiveTurnState(
+  roomCode: string,
+  state: Omit<RoomLiveTurn, 'updatedAt'>
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'rooms', roomCode, 'live', 'turn'), {
+      actorUid: state.actorUid,
+      actorRole: state.actorRole,
+      turnCount: Math.max(0, Math.min(500, Math.round(state.turnCount))),
+      strikerX: Math.max(100, Math.min(500, Math.round(state.strikerX * 100) / 100)),
+      aimAngleRad: Math.max(-7, Math.min(7, Math.round(state.aimAngleRad * 1000) / 1000)),
+      aimPowerPct: Math.max(0, Math.min(100, Math.round(state.aimPowerPct))),
+      isAiming: Boolean(state.isAiming),
+      shotSeq: Math.max(0, Math.min(100000, Math.round(state.shotSeq))),
+      shotVx: Math.max(-40, Math.min(40, Math.round(state.shotVx * 1000) / 1000)),
+      shotVy: Math.max(-40, Math.min(40, Math.round(state.shotVy * 1000) / 1000)),
+      shotStrikerX: Math.max(100, Math.min(500, Math.round(state.shotStrikerX * 100) / 100)),
+      shotStrikerY: Math.max(80, Math.min(520, Math.round(state.shotStrikerY * 100) / 100)),
+      shotTurnCount: Math.max(0, Math.min(500, Math.round(state.shotTurnCount))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal transient live sync failure
+  }
+}
+
+export async function sendGameInvite(params: {
+  kind: 'match' | 'friend';
+  roomCode?: string;
+  mode: GameMode;
+  fromUid: string;
+  fromName: string;
+  fromPhoto?: string;
+  toUid: string;
+  toName: string;
+}): Promise<GameInvite> {
+  const { kind, roomCode = '', mode, fromUid, fromName, fromPhoto, toUid, toName } = params;
+  if (!fromUid || !toUid || fromUid === toUid || toUid === 'BOT_TARA') {
+    throw new Error('Select a valid player to invite.');
+  }
+
+  const inviteId = `inv_${Date.now().toString(36)}_${Math.random()
+    .toString(36)
+    .slice(2, 8)}`.replace(/[^a-zA-Z0-9_-]/g, '');
+
+  const payload = {
+    inviteId,
+    kind,
+    roomCode: kind === 'match' ? normalizeRoomCode(roomCode) : '',
+    mode,
+    fromUid,
+    fromName: sanitizeName(fromName, 'Player'),
+    fromPhoto: sanitizePhoto(fromPhoto),
+    toUid,
+    toName: sanitizeName(toName, 'Friend'),
+    status: 'pending' as const,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'invites', inviteId), payload);
+    return payload as unknown as GameInvite;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `invites/${inviteId}`);
+  }
+}
+
+export async function respondToInvite(
+  inviteId: string,
+  status: 'accepted' | 'declined' | 'cancelled'
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'invites', inviteId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `invites/${inviteId}`);
   }
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { collection, doc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { AudioSettingsView } from './components/AudioSettingsView';
 import { CarromBoardCanvas } from './components/CarromBoardCanvas';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -9,11 +9,14 @@ import { HomeLobbyView } from './components/HomeLobbyView';
 import { JoinRoomView } from './components/JoinRoomView';
 import { LoginOnboardingView } from './components/LoginOnboardingView';
 import { MatchHistoryView } from './components/MatchHistoryView';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PlayerAvatar } from './components/PlayerAvatar';
 import { PrivateRoomSetupView } from './components/PrivateRoomSetupView';
 import { RulesModal } from './components/RulesModal';
 import type { AppNavTab } from './components/StitchHeaderAndNav';
 import { VictoryRematchView } from './components/VictoryRematchView';
 import type { TurnResolution } from './engine/carromPhysics';
+import { useWebRTCVoice } from './hooks/useWebRTCVoice';
 import {
   auth,
   db,
@@ -28,6 +31,7 @@ import {
   addFriendByCode,
   cancelWaitingRoom,
   createRoom,
+  ensureFriendAddedByUid,
   fetchLeaderboard,
   fetchMyFriends,
   fetchMyRecentMatches,
@@ -36,6 +40,8 @@ import {
   joinRoom,
   recordCompletedMatch,
   recordMyFinishedRoomStats,
+  respondToInvite,
+  sendGameInvite,
   sendRoomCheer,
   submitShotResult,
   syncUserProfile,
@@ -45,19 +51,21 @@ import {
   updateRoomSetup,
   voteOrResetRematch,
 } from './services/roomService';
-import type {
-  AudioSettingsPrefs,
-  BoardStyle,
-  CheerType,
-  DiscStyle,
-  FriendEntry,
-  GameMode,
-  MatchRecord,
-  OpponentType,
-  PlayerPublicStats,
-  PlayerRole,
-  RoomCheer,
-  RoomDocument,
+import {
+  formatModeLabel,
+  type AudioSettingsPrefs,
+  type BoardStyle,
+  type CheerType,
+  type DiscStyle,
+  type FriendEntry,
+  type GameInvite,
+  type GameMode,
+  type MatchRecord,
+  type OpponentType,
+  type PlayerPublicStats,
+  type PlayerRole,
+  type RoomCheer,
+  type RoomDocument,
 } from './types/carrom';
 
 const DEFAULT_AUDIO_PREFS: AudioSettingsPrefs = {
@@ -96,6 +104,13 @@ function loadInitialDarkMode(): boolean {
 
 type SubScreen = 'none' | 'join' | 'settings';
 
+interface ToastNotice {
+  id: number;
+  title: string;
+  subtitle?: string;
+  kind: 'friend' | 'invite' | 'room';
+}
+
 function BoardRoomApp() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -115,6 +130,9 @@ function BoardRoomApp() {
   const [recentMatches, setRecentMatches] = useState<MatchRecord[]>([]);
   const [clubPlayers, setClubPlayers] = useState<PlayerPublicStats[]>([]);
   const [friends, setFriends] = useState<FriendEntry[]>([]);
+  const [incomingInvites, setIncomingInvites] = useState<GameInvite[]>([]);
+  const [respondingInviteId, setRespondingInviteId] = useState<string | null>(null);
+  const [toastNotice, setToastNotice] = useState<ToastNotice | null>(null);
 
   const [signingIn, setSigningIn] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -123,9 +141,43 @@ function BoardRoomApp() {
 
   const [darkMode, setDarkMode] = useState<boolean>(loadInitialDarkMode);
   const [audioPrefs, setAudioPrefs] = useState<AudioSettingsPrefs>(loadInitialAudioPrefs);
+  const [micActive, setMicActive] = useState<boolean>(() => loadInitialAudioPrefs().autoJoinVoice);
+  const [speakerMuted, setSpeakerMuted] = useState<boolean>(false);
 
   const recordedStatsKeyRef = useRef<string>('');
   const recordedMatchDocKeyRef = useRef<string>('');
+  const seenInviteIdsRef = useRef<Set<string>>(new Set());
+  const syncedAcceptedInvitesRef = useRef<Set<string>>(new Set());
+  const pendingRoomParamRef = useRef<string>('');
+  const pendingFriendParamRef = useRef<string>('');
+
+  const showToast = useCallback(
+    (title: string, subtitle: string | undefined, kind: ToastNotice['kind'] = 'friend') => {
+      const id = Date.now() + Math.floor(Math.random() * 1000);
+      setToastNotice({ id, title, subtitle, kind });
+      window.setTimeout(() => {
+        setToastNotice((curr) => (curr?.id === id ? null : curr));
+      }, 4200);
+    },
+    []
+  );
+
+  // Capture ?room=CODE or ?friend=BR-XXXX deep links on initial load
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const roomParam = params.get('room');
+      const friendParam = params.get('friend');
+      if (roomParam) {
+        pendingRoomParamRef.current = roomParam.trim().toUpperCase();
+      }
+      if (friendParam) {
+        pendingFriendParamRef.current = friendParam.trim().toUpperCase();
+      }
+    } catch {
+      // ignore invalid URL params
+    }
+  }, []);
 
   // Startup Firestore connection validation
   useEffect(() => {
@@ -142,18 +194,47 @@ function BoardRoomApp() {
     }
   }, [darkMode]);
 
-  // Sync audio & haptic preferences to soundFX
+  // Sync audio & haptic preferences to soundFX (never muted by mic toggle)
   useEffect(() => {
     soundFX.volume = audioPrefs.sfxVolume / 100;
     soundFX.hapticsEnabled = audioPrefs.hapticsEnabled;
-    soundFX.enabled =
-      audioPrefs.sfxVolume > 0 && (activeRoom ? activeRoom.voiceLive : true);
+    soundFX.enabled = audioPrefs.sfxVolume > 0;
     try {
       localStorage.setItem('boardroom_audio_prefs', JSON.stringify(audioPrefs));
     } catch {
       // ignore storage quota errors
     }
-  }, [audioPrefs, activeRoom]);
+  }, [audioPrefs]);
+
+  // Reset mic & speaker state when switching rooms
+  useEffect(() => {
+    if (activeRoomCode) {
+      setMicActive(audioPrefs.autoJoinVoice);
+      setSpeakerMuted(false);
+    }
+  }, [activeRoomCode, audioPrefs.autoJoinVoice]);
+
+  const voiceRole: PlayerRole =
+    user && activeRoom && activeRoom.hostUid === user.uid ? 'host' : 'guest';
+  const voiceEnabled = Boolean(
+    user &&
+      !historyPreviewRoom &&
+      activeRoom &&
+      (activeRoom.status === 'playing' ||
+        activeRoom.status === 'finished' ||
+        (activeRoom.opponentType === 'pvp' && Boolean(activeRoom.guestUid)))
+  );
+
+  const voiceState = useWebRTCVoice({
+    enabled: voiceEnabled,
+    roomCode: activeRoom?.roomCode || '',
+    myUid: user?.uid || '',
+    myRole: voiceRole,
+    isBotOpponent: activeRoom?.opponentType === 'bot',
+    micActive,
+    speakerMuted,
+    noiseCancellation: audioPrefs.noiseCancellation,
+  });
 
   const loadLobbyData = useCallback(async (uid: string) => {
     try {
@@ -194,12 +275,263 @@ function BoardRoomApp() {
         setRecentMatches([]);
         setClubPlayers([]);
         setFriends([]);
+        setIncomingInvites([]);
+        seenInviteIdsRef.current.clear();
+        syncedAcceptedInvitesRef.current.clear();
         setSubScreen('none');
         setNavTab('lobby');
       }
     });
     return unsub;
   }, [loadLobbyData]);
+
+  // Real-time Friends List Listener
+  useEffect(() => {
+    if (!authReady || !user) {
+      setFriends([]);
+      return;
+    }
+    const friendsPath = `players/${user.uid}/friends`;
+    const q = query(
+      collection(db, 'players', user.uid, 'friends'),
+      orderBy('createdAt', 'desc'),
+      limit(30)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as FriendEntry);
+        setFriends(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, friendsPath);
+      }
+    );
+    return unsub;
+  }, [authReady, user]);
+
+  // Real-time Club Leaderboard Listener
+  useEffect(() => {
+    if (!authReady || !user) {
+      setClubPlayers([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'players'),
+      orderBy('wins', 'desc'),
+      limit(16)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setClubPlayers(snap.docs.map((d) => d.data() as PlayerPublicStats));
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'players');
+      }
+    );
+    return unsub;
+  }, [authReady, user]);
+
+  // Real-time Open Waiting Rooms Listener
+  useEffect(() => {
+    if (!authReady || !user) {
+      setOpenRooms([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'rooms'),
+      where('status', '==', 'waiting'),
+      limit(16)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as RoomDocument)
+          .filter((r) => !r.isPrivate)
+          .sort((a, b) => {
+            const at = (a.createdAt as { seconds?: number })?.seconds || 0;
+            const bt = (b.createdAt as { seconds?: number })?.seconds || 0;
+            return bt - at;
+          })
+          .slice(0, 8);
+        setOpenRooms(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'rooms');
+      }
+    );
+    return unsub;
+  }, [authReady, user]);
+
+  // Real-time Incoming Invites Listener (Match & Friend Join Notifications)
+  useEffect(() => {
+    if (!authReady || !user) {
+      setIncomingInvites([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'invites'),
+      where('toUid', '==', user.uid),
+      where('status', '==', 'pending'),
+      limit(12)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as GameInvite)
+          .sort((a, b) => {
+            const at = (a.createdAt as { seconds?: number })?.seconds || 0;
+            const bt = (b.createdAt as { seconds?: number })?.seconds || 0;
+            return bt - at;
+          });
+        setIncomingInvites(list);
+
+        list.forEach((inv) => {
+          if (seenInviteIdsRef.current.has(inv.inviteId)) return;
+          seenInviteIdsRef.current.add(inv.inviteId);
+          soundFX.playCheer();
+
+          if (
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted' &&
+            document.visibilityState === 'hidden'
+          ) {
+            try {
+              const title =
+                inv.kind === 'match'
+                  ? `${inv.fromName} invited you to Carrom Strike!`
+                  : `${inv.fromName} added you as a friend`;
+              const body =
+                inv.kind === 'match'
+                  ? `Tap to join ${formatModeLabel(inv.mode)} Room ${inv.roomCode}`
+                  : 'Open Carrom Strike to accept and play together.';
+              new Notification(title, {
+                body,
+                icon: '/pwa-192x192.png',
+              });
+            } catch {
+              // ignore restricted notification contexts
+            }
+          }
+        });
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'invites');
+      }
+    );
+    return unsub;
+  }, [authReady, user]);
+
+  // Real-time Outgoing Invites Listener (Reciprocal Friend Add & Acceptance Alert)
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const q = query(
+      collection(db, 'invites'),
+      where('fromUid', '==', user.uid),
+      limit(12)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        snap.docs.forEach((d) => {
+          const inv = d.data() as GameInvite;
+          if (
+            inv.status === 'accepted' &&
+            !syncedAcceptedInvitesRef.current.has(inv.inviteId)
+          ) {
+            syncedAcceptedInvitesRef.current.add(inv.inviteId);
+            ensureFriendAddedByUid({
+              myUid: user.uid,
+              friendUid: inv.toUid,
+              fallbackName: inv.toName,
+            }).then((added) => {
+              if (added) {
+                setFriends((prev) => [added, ...prev.filter((f) => f.uid !== added.uid)]);
+                showToast(
+                  `${added.displayName} accepted your invite!`,
+                  inv.kind === 'match'
+                    ? `Joining ${formatModeLabel(inv.mode)} Room ${inv.roomCode}`
+                    : 'Added to your Friend Circle',
+                  inv.kind === 'match' ? 'invite' : 'friend'
+                );
+              }
+            });
+          }
+        });
+      },
+      () => {
+        // non-fatal background listener
+      }
+    );
+    return unsub;
+  }, [authReady, user, showToast]);
+
+  // Handle ?room= and ?friend= deep links once signed in
+  useEffect(() => {
+    if (!authReady || !user || !myStats) return;
+
+    const friendCodeParam = pendingFriendParamRef.current;
+    if (friendCodeParam) {
+      pendingFriendParamRef.current = '';
+      window.history.replaceState({}, '', window.location.pathname);
+      addFriendByCode(user.uid, friendCodeParam)
+        .then((added) => {
+          setFriends((prev) => [added, ...prev.filter((f) => f.uid !== added.uid)]);
+          showToast(
+            'Friend Added!',
+            `${added.displayName} (${added.friendCode}) is now in your Circle`,
+            'friend'
+          );
+          sendGameInvite({
+            kind: 'friend',
+            mode: selectedMode,
+            fromUid: user.uid,
+            fromName: myStats.displayName || user.displayName || 'Player',
+            fromPhoto: myStats.photoURL || user.photoURL || undefined,
+            toUid: added.uid,
+            toName: added.displayName,
+          }).catch(() => {});
+          setNavTab('circle');
+        })
+        .catch((err) => {
+          setActionError(err instanceof Error ? err.message : 'Unable to add friend from link.');
+        });
+      return;
+    }
+
+    const roomParam = pendingRoomParamRef.current;
+    if (roomParam) {
+      pendingRoomParamRef.current = '';
+      window.history.replaceState({}, '', window.location.pathname);
+      setJoinInitialCode(roomParam);
+      joinRoom({
+        roomCode: roomParam,
+        user,
+        photoURL: myStats.photoURL || user.photoURL || undefined,
+      })
+        .then((joined) => {
+          setHistoryPreviewRoom(null);
+          setSubScreen('none');
+          setActiveRoom(joined);
+          setActiveRoomCode(joined.roomCode);
+          if (joined.hostUid && joined.hostUid !== user.uid) {
+            ensureFriendAddedByUid({
+              myUid: user.uid,
+              friendUid: joined.hostUid,
+              fallbackName: joined.hostName,
+              fallbackPhoto: joined.hostPhoto,
+            }).catch(() => {});
+          }
+        })
+        .catch((err) => {
+          setActionError(err instanceof Error ? err.message : 'Could not join invited room.');
+          setSubScreen('join');
+        });
+    }
+  }, [authReady, user, myStats, selectedMode, showToast]);
 
   // Live Room Listener
   useEffect(() => {
@@ -311,8 +643,8 @@ function BoardRoomApp() {
   const handleCreateRoom = async (
     opponentType: OpponentType,
     overrideMode?: GameMode
-  ) => {
-    if (!user) return;
+  ): Promise<RoomDocument | undefined> => {
+    if (!user) return undefined;
     setActionError('');
     try {
       const created = await createRoom({
@@ -328,9 +660,56 @@ function BoardRoomApp() {
       setSubScreen('none');
       setActiveRoom(created);
       setActiveRoomCode(created.roomCode);
+      return created;
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not create room.');
+      return undefined;
     }
+  };
+
+  const handleInviteFriendToMatch = async (friend: FriendEntry) => {
+    if (!user) return;
+    setActionError('');
+    const created = await handleCreateRoom('pvp');
+    if (!created) return;
+    try {
+      await sendGameInvite({
+        kind: 'match',
+        roomCode: created.roomCode,
+        mode: created.mode,
+        fromUid: user.uid,
+        fromName: myStats?.displayName || user.displayName || created.hostName,
+        fromPhoto: myStats?.photoURL || user.photoURL || undefined,
+        toUid: friend.uid,
+        toName: friend.displayName,
+      });
+      showToast(
+        `Match Invite Sent to ${friend.displayName}!`,
+        `Room ${created.roomCode} · ${formatModeLabel(created.mode)}`,
+        'invite'
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not send invite notification.');
+    }
+  };
+
+  const handleInviteFriendToCurrentRoom = async (friend: FriendEntry) => {
+    if (!user || !activeRoom) return;
+    await sendGameInvite({
+      kind: 'match',
+      roomCode: activeRoom.roomCode,
+      mode: activeRoom.mode,
+      fromUid: user.uid,
+      fromName: myStats?.displayName || user.displayName || activeRoom.hostName,
+      fromPhoto: myStats?.photoURL || user.photoURL || undefined,
+      toUid: friend.uid,
+      toName: friend.displayName,
+    });
+    showToast(
+      `Invite Sent to ${friend.displayName}!`,
+      `Waiting at Room ${activeRoom.roomCode}`,
+      'invite'
+    );
   };
 
   const handleUpdateRoomSetup = async (updates: {
@@ -364,6 +743,14 @@ function BoardRoomApp() {
       setSubScreen('none');
       setActiveRoom(joined);
       setActiveRoomCode(joined.roomCode);
+      if (joined.hostUid && joined.hostUid !== user.uid) {
+        ensureFriendAddedByUid({
+          myUid: user.uid,
+          friendUid: joined.hostUid,
+          fallbackName: joined.hostName,
+          fallbackPhoto: joined.hostPhoto,
+        }).catch(() => {});
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not join room.';
       setActionError(msg);
@@ -397,13 +784,108 @@ function BoardRoomApp() {
     }
   };
 
-  const handleAddFriendByCode = async (code: string): Promise<FriendEntry> => {
+  const handleAddFriendByCode = async (
+    code: string,
+    optimisticMember?: PlayerPublicStats
+  ): Promise<FriendEntry> => {
     if (!user) {
       throw new Error('Sign in required to add friends.');
     }
-    const added = await addFriendByCode(user.uid, code);
-    setFriends((prev) => [added, ...prev.filter((f) => f.uid !== added.uid)]);
-    return added;
+
+    // Show immediate optimistic entry & "Friend Added!" feedback
+    if (optimisticMember) {
+      const optimisticEntry: FriendEntry = {
+        uid: optimisticMember.uid,
+        friendCode: optimisticMember.friendCode,
+        displayName: optimisticMember.displayName,
+        photoURL: optimisticMember.photoURL,
+      };
+      setFriends((prev) => [
+        optimisticEntry,
+        ...prev.filter((f) => f.uid !== optimisticEntry.uid),
+      ]);
+      showToast(
+        'Friend Added!',
+        `${optimisticEntry.displayName} (${optimisticEntry.friendCode}) added to Your Circle`,
+        'friend'
+      );
+      soundFX.playCheer();
+    }
+
+    try {
+      const added = await addFriendByCode(user.uid, code);
+      setFriends((prev) => [added, ...prev.filter((f) => f.uid !== added.uid)]);
+      if (!optimisticMember) {
+        showToast(
+          'Friend Added!',
+          `${added.displayName} (${added.friendCode}) added to Your Circle`,
+          'friend'
+        );
+        soundFX.playCheer();
+      }
+      // Notify the friend in real time so they can accept/sync back immediately
+      sendGameInvite({
+        kind: 'friend',
+        mode: selectedMode,
+        fromUid: user.uid,
+        fromName: myStats?.displayName || user.displayName || 'Player',
+        fromPhoto: myStats?.photoURL || user.photoURL || undefined,
+        toUid: added.uid,
+        toName: added.displayName,
+      }).catch(() => {});
+
+      return added;
+    } catch (err) {
+      if (optimisticMember) {
+        setFriends((prev) => prev.filter((f) => f.uid !== optimisticMember.uid));
+      }
+      throw err;
+    }
+  };
+
+  const handleAcceptInvite = async (invite: GameInvite) => {
+    if (!user || respondingInviteId) return;
+    setRespondingInviteId(invite.inviteId);
+    setActionError('');
+    try {
+      await respondToInvite(invite.inviteId, 'accepted');
+      setIncomingInvites((prev) => prev.filter((i) => i.inviteId !== invite.inviteId));
+
+      const added = await ensureFriendAddedByUid({
+        myUid: user.uid,
+        friendUid: invite.fromUid,
+        fallbackName: invite.fromName,
+        fallbackPhoto: invite.fromPhoto,
+      });
+      if (added) {
+        setFriends((prev) => [added, ...prev.filter((f) => f.uid !== added.uid)]);
+      }
+
+      if (invite.kind === 'match' && invite.roomCode) {
+        await handleJoinRoom(invite.roomCode);
+      } else {
+        showToast(
+          'Friend Added!',
+          `${invite.fromName} is now in Your Circle`,
+          'friend'
+        );
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to join invited match.');
+    } finally {
+      setRespondingInviteId(null);
+    }
+  };
+
+  const handleDeclineInvite = async (invite: GameInvite) => {
+    if (respondingInviteId) return;
+    setRespondingInviteId(invite.inviteId);
+    try {
+      setIncomingInvites((prev) => prev.filter((i) => i.inviteId !== invite.inviteId));
+      await respondToInvite(invite.inviteId, 'declined');
+    } finally {
+      setRespondingInviteId(null);
+    }
   };
 
   const handleCommitShot = useCallback(
@@ -442,14 +924,30 @@ function BoardRoomApp() {
     [activeRoom, loadLobbyData, user]
   );
 
+  const handleToggleMic = useCallback(() => {
+    setMicActive((prev) => {
+      const next = !prev;
+      if (next && voiceState.status === 'mic-denied') {
+        voiceState.retryMic();
+      }
+      if (activeRoom) {
+        toggleRoomVoice(activeRoom.roomCode, next).catch(() => {});
+      }
+      return next;
+    });
+  }, [activeRoom, voiceState]);
+
+  const handleToggleSpeaker = useCallback(() => {
+    setSpeakerMuted((prev) => !prev);
+  }, []);
+
   const handleToggleVoice = async () => {
     if (historyPreviewRoom) {
       const next = !historyPreviewRoom.voiceLive;
       setHistoryPreviewRoom({ ...historyPreviewRoom, voiceLive: next });
       return;
     }
-    if (!activeRoom) return;
-    await toggleRoomVoice(activeRoom.roomCode, !activeRoom.voiceLive);
+    handleToggleMic();
   };
 
   const handleSendCheer = async (cheerType: CheerType, message: string) => {
@@ -622,6 +1120,8 @@ function BoardRoomApp() {
           myRole={myRole}
           cheers={cheers}
           rematchPending={rematchPending}
+          micActive={micActive}
+          voiceState={voiceState}
           onSendCheer={handleSendCheer}
           onToggleVoice={handleToggleVoice}
           onPlayRematch={handlePlayRematch}
@@ -632,10 +1132,15 @@ function BoardRoomApp() {
       content = (
         <CarromBoardCanvas
           room={activeRoom}
+          myUid={user.uid}
           myRole={myRole}
           cheers={cheers}
+          micActive={micActive}
+          speakerMuted={speakerMuted}
+          voiceState={voiceState}
           onCommitShot={handleCommitShot}
-          onToggleVoice={handleToggleVoice}
+          onToggleMic={handleToggleMic}
+          onToggleSpeaker={handleToggleSpeaker}
           onSendCheer={handleSendCheer}
           onOpenRules={() => setRulesOpen(true)}
           onForfeitMatch={handleForfeitMatch}
@@ -646,8 +1151,12 @@ function BoardRoomApp() {
         <PrivateRoomSetupView
           room={activeRoom}
           myRole={myRole}
+          friends={friends}
+          micActive={micActive}
+          voiceState={voiceState}
           onUpdateSetup={handleUpdateRoomSetup}
           onToggleVoice={handleToggleVoice}
+          onInviteFriendToRoom={handleInviteFriendToCurrentRoom}
           onBack={handleLeaveSetupRoom}
         />
       );
@@ -687,7 +1196,10 @@ function BoardRoomApp() {
         friends={friends}
         clubPlayers={clubPlayers}
         onAddFriendByCode={handleAddFriendByCode}
-        onChallenge={(opponentType) => handleCreateRoom(opponentType)}
+        onChallenge={async (opponentType) => {
+          await handleCreateRoom(opponentType);
+        }}
+        onInviteFriend={handleInviteFriendToMatch}
         onOpenSettings={() => setSubScreen('settings')}
         onSelectNavTab={handleSelectNavTab}
       />
@@ -698,9 +1210,9 @@ function BoardRoomApp() {
         user={user}
         myStats={myStats}
         recentMatches={recentMatches}
-        onRematchFromHistory={(opponentType, mode) =>
-          handleCreateRoom(opponentType, mode)
-        }
+        onRematchFromHistory={async (opponentType, mode) => {
+          await handleCreateRoom(opponentType, mode);
+        }}
         onInspectVictory={handleInspectMatchVictory}
         onOpenSettings={() => setSubScreen('settings')}
         onSelectNavTab={handleSelectNavTab}
@@ -716,7 +1228,10 @@ function BoardRoomApp() {
         openRooms={openRooms}
         actionError={actionError}
         onSelectMode={setSelectedMode}
-        onCreateRoom={(opponentType) => handleCreateRoom(opponentType)}
+        onCreateRoom={async (opponentType) => {
+          await handleCreateRoom(opponentType);
+        }}
+        onInviteFriend={handleInviteFriendToMatch}
         onOpenJoinRoom={() => {
           setActionError('');
           setJoinInitialCode('');
@@ -732,6 +1247,7 @@ function BoardRoomApp() {
   const isPlayingScreen = Boolean(
     user && !historyPreviewRoom && activeRoom?.status === 'playing'
   );
+  const topInvite = user && !isPlayingScreen ? incomingInvites[0] : undefined;
 
   return (
     <div
@@ -741,7 +1257,115 @@ function BoardRoomApp() {
           : 'min-h-screen'
       } bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface`}
     >
+      {/* Live Incoming Match / Friend Invite Join Notification Banner */}
+      {topInvite && (
+        <div
+          role="region"
+          aria-live="polite"
+          aria-label="Incoming invite notification"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-50 w-[min(94vw,430px)] rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container border-2 border-light-primary dark:border-dark-primary shadow-xl p-3 flex flex-col gap-2.5 animate-in fade-in slide-in-from-top-3 duration-200"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="relative shrink-0">
+              <PlayerAvatar
+                src={topInvite.fromPhoto}
+                name={topInvite.fromName}
+                sizeClass="w-10 h-10"
+              />
+              <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-light-primary text-light-on-primary flex items-center justify-center">
+                <span className="material-symbols-outlined !text-[10px]" aria-hidden="true">
+                  {topInvite.kind === 'match' ? 'sports_esports' : 'person_add'}
+                </span>
+              </span>
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-light-primary/15 text-light-primary dark:text-dark-primary font-label text-[10px] uppercase tracking-wider">
+                  {topInvite.kind === 'match' ? 'Match Invite' : 'Friend Invite'}
+                </span>
+                {incomingInvites.length > 1 && (
+                  <span className="font-mono text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    +{incomingInvites.length - 1} more
+                  </span>
+                )}
+              </div>
+              <p className="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface truncate">
+                {topInvite.fromName}{' '}
+                {topInvite.kind === 'match'
+                  ? `invited you to Room ${topInvite.roomCode}`
+                  : 'added you to Friend Circle'}
+              </p>
+              {topInvite.kind === 'match' && (
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                  {formatModeLabel(topInvite.mode)} · 2-Player Live Match
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={respondingInviteId === topInvite.inviteId}
+              onClick={() => handleDeclineInvite(topInvite)}
+              className="py-2 px-3 rounded-md bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-variant disabled:opacity-50"
+            >
+              Decline
+            </button>
+            <button
+              type="button"
+              disabled={respondingInviteId === topInvite.inviteId}
+              onClick={() => handleAcceptInvite(topInvite)}
+              className="py-2 px-3 rounded-md bg-light-primary text-light-on-primary font-label text-label-md hover:bg-light-primary-container disabled:opacity-60 inline-flex items-center justify-center gap-1"
+            >
+              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                {topInvite.kind === 'match' ? 'login' : 'check'}
+              </span>
+              <span>
+                {respondingInviteId === topInvite.inviteId
+                  ? 'Joining...'
+                  : topInvite.kind === 'match'
+                  ? 'Join Match'
+                  : 'Accept Friend'}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Immediate Friend Added / Invite Sent Toast */}
+      {toastNotice && !topInvite && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,390px)] rounded-xl bg-light-primary text-light-on-primary shadow-lg px-3.5 py-2.5 flex items-center gap-2.5"
+        >
+          <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
+            {toastNotice.kind === 'friend' ? 'how_to_reg' : 'notifications_active'}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="font-label text-label-md truncate">{toastNotice.title}</p>
+            {toastNotice.subtitle && (
+              <p className="font-body text-body-sm opacity-90 truncate">
+                {toastNotice.subtitle}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setToastNotice(null)}
+            aria-label="Dismiss notification"
+            className="shrink-0 opacity-80 hover:opacity-100"
+          >
+            <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              close
+            </span>
+          </button>
+        </div>
+      )}
+
       {content}
+      <OfflineIndicator />
       <RulesModal open={rulesOpen} onClose={() => setRulesOpen(false)} />
     </div>
   );

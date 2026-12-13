@@ -10,6 +10,7 @@ import {
   type RoomDocument,
 } from '../types/carrom';
 import { PlayerAvatar } from './PlayerAvatar';
+import { PWAInstallButton } from './PWAInstallButton';
 import { StitchBottomNav, StitchTopHeader, type AppNavTab } from './StitchHeaderAndNav';
 
 interface HomeLobbyViewProps {
@@ -21,6 +22,7 @@ interface HomeLobbyViewProps {
   actionError: string;
   onSelectMode: (mode: GameMode) => void;
   onCreateRoom: (opponentType: OpponentType) => Promise<void>;
+  onInviteFriend: (friend: FriendEntry) => Promise<void>;
   onOpenJoinRoom: () => void;
   onJoinOpenRoom: (roomCode: string) => Promise<void>;
   onOpenSettings: () => void;
@@ -36,6 +38,7 @@ export function HomeLobbyView({
   actionError,
   onSelectMode,
   onCreateRoom,
+  onInviteFriend,
   onOpenJoinRoom,
   onJoinOpenRoom,
   onOpenSettings,
@@ -57,10 +60,20 @@ export function HomeLobbyView({
     }
   };
 
-  const handleInviteFriend = async (id: string, opponentType: OpponentType) => {
+  const handleInviteFriend = async (id: string, opponentType: OpponentType, friend?: FriendEntry) => {
+    if (creating) return;
     setInvitedId(id);
-    await handleCreateClick(opponentType);
-    setTimeout(() => setInvitedId(null), 1500);
+    setCreating(true);
+    try {
+      if (friend) {
+        await onInviteFriend(friend);
+      } else {
+        await onCreateRoom(opponentType);
+      }
+    } finally {
+      setCreating(false);
+      setTimeout(() => setInvitedId(null), 1500);
+    }
   };
 
   const modeCards: {
@@ -134,15 +147,18 @@ export function HomeLobbyView({
                 Play with your circle
               </h1>
             </div>
-            <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-on-surface-variant dark:text-dark-on-surface-variant font-label text-label-sm">
-              <span
-                className="material-symbols-outlined text-body-sm text-light-primary dark:text-dark-primary"
-                aria-hidden="true"
-              >
-                mic
+            <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+              <PWAInstallButton compact />
+              <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-variant dark:bg-dark-surface-variant text-light-on-surface-variant dark:text-dark-on-surface-variant font-label text-label-sm">
+                <span
+                  className="material-symbols-outlined text-body-sm text-light-primary dark:text-dark-primary"
+                  aria-hidden="true"
+                >
+                  mic
+                </span>
+                <span>Voice Ready</span>
               </span>
-              <span>Voice Ready</span>
-            </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-gutter-sm">
@@ -312,10 +328,10 @@ export function HomeLobbyView({
                 <button
                   type="button"
                   disabled={creating}
-                  onClick={() => handleInviteFriend(f.uid, 'pvp')}
+                  onClick={() => handleInviteFriend(f.uid, 'pvp', f)}
                   className="shrink-0 px-3 py-1.5 rounded-full bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-variant dark:hover:bg-dark-surface-variant transition-colors duration-state-change ease-state-change"
                 >
-                  <span>{invitedId === f.uid ? 'Hosting...' : 'Invite'}</span>
+                  <span>{invitedId === f.uid ? 'Invited!' : 'Invite'}</span>
                 </button>
               </div>
             ))}

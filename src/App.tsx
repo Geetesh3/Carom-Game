@@ -9,7 +9,6 @@ import { HomeLobbyView } from './components/HomeLobbyView';
 import { JoinRoomView } from './components/JoinRoomView';
 import { LoginOnboardingView } from './components/LoginOnboardingView';
 import { MatchHistoryView } from './components/MatchHistoryView';
-import { OfflineIndicator } from './components/OfflineIndicator';
 import { PlayerAvatar } from './components/PlayerAvatar';
 import { PrivateRoomSetupView } from './components/PrivateRoomSetupView';
 import { RulesModal } from './components/RulesModal';
@@ -1259,6 +1258,18 @@ function BoardRoomApp() {
             finishType: 'forfeit',
           })
         );
+        setCheers([]);
+        setActiveRoom({
+          ...activeRoom,
+          status: 'finished',
+          winnerRole,
+          winReason,
+          lastShotSummary: winReason,
+          currentTurn: winnerRole,
+          rematchHostReady: false,
+          rematchGuestReady: false,
+        });
+        return;
       }
       handleBackToLobby();
       return;
@@ -1635,7 +1646,6 @@ function BoardRoomApp() {
       )}
 
       {content}
-      <OfflineIndicator />
       <RulesModal open={rulesOpen} onClose={() => setRulesOpen(false)} />
     </div>
   );

@@ -1820,17 +1820,25 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
               </div>
               <div className="flex flex-col gap-1 min-w-0">
                 <h2 id="quit-match-title" className="font-headline text-title-md">
-                  {isLocalMatch ? 'Exit Offline Match?' : 'Quit Match?'}
+                  {isLocalMatch
+                    ? room.turnCount > 0
+                      ? 'End Offline Match?'
+                      : 'Exit Offline Match?'
+                    : 'Quit Match?'}
                 </h2>
                 <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed">
                   {isLocalMatch ? (
-                    <>
-                      If you exit now,{' '}
-                      <strong>
-                        {activeShooter === 'host' ? room.guestName : room.hostName}
-                      </strong>{' '}
-                      will be awarded the win in your local match history.
-                    </>
+                    room.turnCount > 0 ? (
+                      <>
+                        If you end now,{' '}
+                        <strong>
+                          {activeShooter === 'host' ? room.guestName : room.hostName}
+                        </strong>{' '}
+                        wins this round and you&apos;ll see the Winner Celebration screen.
+                      </>
+                    ) : (
+                      <>No shots have been played yet. Exit back to the lobby?</>
+                    )
                   ) : (
                     <>
                       If you exit now, <strong>{topName}</strong> will win this match by default
@@ -1846,7 +1854,7 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
                 type="button"
                 disabled={forfeiting}
                 onClick={() => setShowExitConfirm(false)}
-                className="px-4 py-2.5 rounded-md bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-variant dark:hover:bg-dark-surface-variant disabled:opacity-50"
+                className="px-4 py-2.5 rounded-md bg-light-surface-container-highest dark:bg-dark-surface-container-highest text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-variant dark:hover:bg-dark-surface-variant disabled:opacity-50 whitespace-nowrap"
               >
                 Keep Playing
               </button>
@@ -1863,9 +1871,15 @@ export const CarromBoardCanvas = memo(function CarromBoardCanvas({
                     setShowExitConfirm(false);
                   }
                 }}
-                className="px-4 py-2.5 rounded-md bg-light-error dark:bg-dark-error text-white font-label text-label-md hover:opacity-90 disabled:opacity-60"
+                className="px-4 py-2.5 rounded-md bg-light-error dark:bg-dark-error text-white font-label text-label-md hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
               >
-                {forfeiting ? 'Exiting...' : isLocalMatch ? 'Exit Match' : 'Quit & Forfeit'}
+                {forfeiting
+                  ? 'Ending...'
+                  : isLocalMatch
+                  ? room.turnCount > 0
+                    ? 'Declare Winner'
+                    : 'Exit to Lobby'
+                  : 'Quit & Forfeit'}
               </button>
             </div>
           </div>
